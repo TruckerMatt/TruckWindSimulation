@@ -15,3 +15,27 @@ export function lateralCapacity(muFz, Fx) {
   const r = muFz * muFz - Fx * Fx;
   return r > 0 ? Math.sqrt(r) : 0;
 }
+
+// Fiala up to the peak, then decaying toward sliding friction as slip grows further.
+export function fialaWithSlide(alpha, Calpha, peakFz, slideFz) {
+  if (!(peakFz > 0)) return 0;
+  const z = Math.tan(Math.max(-1.5, Math.min(1.5, alpha)));
+  const zSlide = 3 * peakFz / Calpha;
+  if (Math.abs(z) < zSlide) return fialaLateral(alpha, Calpha, peakFz);
+  const over = (Math.abs(z) - zSlide) / zSlide;
+  return Math.sign(z) * (slideFz + (peakFz - slideFz) * Math.exp(-2 * over));
+}
+
+// Pneumatic trail of the brush model: t = a · s(1−s)^3 / (1 − (1−s)^3), s = |tan α|/tan α_sl.
+// a = half contact length. Self-aligning moment = t · Fy.
+export function pneumaticTrail(alpha, Calpha, muFz, a) {
+  if (!(muFz > 0)) return 0;
+  const s = Math.min(1, Math.abs(Math.tan(alpha)) * Calpha / (3 * muFz));
+  if (s >= 1) return 0;
+  if (s < 1e-6) return a / 3;
+  const q = (1 - s) ** 3;
+  return a * s * q / (1 - q);
+}
+
+// Contact half-length of a truck tire: ~0.12 m (≈ 9.5 in patch) at rated load. Estimate.
+export const contactHalfLength = (FzTire, rated) => 0.12 * Math.pow(Math.max(0.02, FzTire / rated), 0.7);
