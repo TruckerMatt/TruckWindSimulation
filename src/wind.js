@@ -1,0 +1,91 @@
+// Wind field: steady wind + continuous turbulence + discrete gusts.
+// Speeds are at the 10 m reference height (what weather reports give);
+// the aero model scales them to vehicle height with heightFactor().
+import { mphToMs, DEG } from './units.js';
+
+const ALPHA = { open: 0.14, trees: 0.22, bridge: 0.14 };
+const BRIDGE_ELEVATION = 15; // m above surrounding terrain
+
+export function heightFactor(h, exposure = 'open') {
+  const alpha = ALPHA[exposure] ?? ALPHA.open;
+  const z = Math.max(0.5, h) + (exposure === 'bridge' ? BRIDGE_ELEVATION : 0);
+  return Math.pow(z / 10, alpha);
+}
+
+// World/road frame: +x is direction of travel, +y is left.
+// dirDeg is where the wind comes FROM relative to travel: 0 head, 90 from right, 180 tail.
+export function windVector(speed, dirDeg) {
+  const th = dirDeg * DEG;
+  return { x: -speed * Math.cos(th), y: speed * Math.sin(th) };
+}
+
+const STEP = 0.05;           // internal update interval, s
+const TURB_LENGTH = 40;      // m, turbulence length scale near the ground
+
+export class WindField {
+  constructor(inputs, rng, vehicleSpeed = 25) {
+    this.rng = rng;
+    this.mean = mphToMs(Math.max(0, inputs.windMph));
+    this.gustExcess = Math.max(0, mphToMs(inputs.gustMph ?? inputs.windMph) - this.mean);
+    this.dirDeg = inputs.windDirDeg ?? 90;
+    this.rate = Math.max(0, inputs.gustsPerMin ?? 0) / 60;
+    this.sigmaU = Math.max(0, inputs.turbulence ?? 0) * this.mean;
+    this.sigmaV = 0.8 * this.sigmaU;
+    this.tau = TURB_LENGTH / Math.max(5, vehicleSpeed);
+    this.gusts = [];
+    this.tNext = this.rate > 0 ? rng.exponential(this.rate) : Infinity;
+    this.t = 0; this.u = 0; this.v = 0;
+    this.prev = this._value(0); this.cur = this.prev;
+  }
+
+  triggerGust(t, scale = 1) {
+    this.gusts.push({ t0: t, dur: 4, amp: this.gustExcess * scale });
+  }
+
+  _gustAt(t) {
+    let g = 0;
+    for (const q of this.gusts) {
+      const s = (t - q.t0) / q.dur;
+      if (s > 0 && s < 1) g += q.amp * 0.5 * (1 - Math.cos(2 * Math.PI * s));
+    }
+    return g;
+  }
+
+  _value(t) {
+    const along = Math.max(0, this.mean + this.u + this._gustAt(t));
+    const across = this.v;
+    const speed = Math.hypot(along, across);
+    const dirDeg = this.dirDeg + (speed > 1e-6 ? Math.atan2(across, Math.max(along, 1e-6)) / DEG : 0);
+    return { speed, dirDeg, gust: this._gustAt(t) };
+  }
+
+  _advance() {
+    const t = this.t + STEP;
+    const a = Math.exp(-STEP / this.tau);
+    const b = Math.sqrt(1 - a * a);
+    this.u = a * this.u + b * this.sigmaU * this.rng.normal();
+    this.v = a * this.v + b * this.sigmaV * this.rng.normal();
+    while (this.tNext <= t) {
+      // Most gusts reach 60-100% of the reported peak; duration 3-8 s.
+      this.gusts.push({ t0: this.tNext, dur: this.rng.range(3, 8),
+        amp: this.gustExcess * this.rng.range(0.6, 1.0) });
+      this.tNext += this.rng.exponential(this.rate);
+    }
+    this.gusts = this.gusts.filter((q) => q.t0 + q.dur > t - 1);
+    this.t = t;
+    this.prev = this.cur;
+    this.cur = this._value(t);
+  }
+
+  // t must be non-decreasing between calls (RK4 sub-steps are).
+  sample(t) {
+    while (this.t < t) this._advance();
+    // Recompute gust exactly at t (smooth), blend turbulence linearly.
+    const f = STEP > 0 ? 1 - (this.t - t) / STEP : 1;
+    const g = this._gustAt(t);
+    const along = Math.max(0, this.mean + this.u + g);
+    const speed = Math.hypot(along, this.v);
+    const dir = this.prev.dirDeg + (this.cur.dirDeg - this.prev.dirDeg) * Math.min(1, Math.max(0, f));
+    return { speed, dirDeg: dir, gust: g };
+  }
+}

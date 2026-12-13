@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { makeRng } from '../src/rng.js';
+import { WindField, heightFactor, windVector } from '../src/wind.js';
+import { apparentWind, aeroForces, sideForceCoef } from '../src/aero.js';
+import { mphToMs, DEG } from '../src/units.js';
+
+const close = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
+const body = { sideArea: 48, frontalArea: 10, csFactor: 1, length: 16, width: 2.6, frontX: 8, planArea: 42 };
+
+test('height factor at 2.6 m open terrain is about 0.83', () => {
+  close(heightFactor(2.6, 'open'), 0.83, 0.01);
+  assert.ok(heightFactor(2.6, 'bridge') > 1);
+  assert.ok(heightFactor(2.6, 'trees') < heightFactor(2.6, 'open'));
+});
+
+test('crosswind from right pushes the truck left (+y)', () => {
+  const w = windVector(20, 90);            // from the right of a truck heading +x
+  const ra = apparentWind({ x: 25, y: 0 }, 0, w);
+  assert.ok(ra.beta > 0);
+  const f = aeroForces(body, ra);
+  assert.ok(f.Fy > 0, `Fy ${f.Fy}`);
+  assert.ok(f.Fx < 0);
+});
+
+test('headwind and tailwind give no side force and no NaN', () => {
+  for (const dir of [0, 180]) {
+    const ra = apparentWind({ x: 25, y: 0 }, 0, windVector(20, dir));
+    const f = aeroForces(body, ra);
+    close(f.Fy, 0, 1e-6);
+    assert.ok(Number.isFinite(f.Fx) && Number.isFinite(f.Mz));
+  }
+  // tailwind equal to truck speed: zero apparent wind
+  const ra = apparentWind({ x: 20, y: 0 }, 0, windVector(20, 180));
+  const f = aeroForces(body, ra);
+  assert.ok([f.Fx, f.Fy, f.Mz, f.lift, ra.beta].every(Number.isFinite));
+});
+
+test('side force coefficient shape', () => {
+  close(sideForceCoef(0), 0, 1e-9);
+  assert.ok(sideForceCoef(30 * DEG) > 0.6 && sideForceCoef(30 * DEG) < 0.75);
+  close(sideForceCoef(90 * DEG), 1.0, 1e-9);
+});
+
+test('triggered gust peaks within 5% of gust speed', () => {
+  const wf = new WindField({ windMph: 30, gustMph: 55, windDirDeg: 90, gustsPerMin: 0,
+    turbulence: 0 }, makeRng(1), 25);
+  wf.triggerGust(1);
+  let peak = 0;
+  for (let t = 0; t < 12; t += 0.01) peak = Math.max(peak, wf.sample(t).speed);
+  close(peak, mphToMs(55), 0.05 * mphToMs(55));
+});
+
+test('same seed gives same wind series; different seeds differ', () => {
+  const inp = { windMph: 30, gustMph: 50, windDirDeg: 90, gustsPerMin: 4, turbulence: 0.2 };
+  const series = (seed) => { const wf = new WindField(inp, makeRng(seed), 25);
+    const out = []; for (let t = 0; t < 30; t += 0.1) out.push(wf.sample(t).speed); return out; };
+  assert.deepEqual(series(7), series(7));
+  assert.notDeepEqual(series(7), series(8));
+});
+
+test('wind speed never negative', () => {
+  const wf = new WindField({ windMph: 2, gustMph: 4, windDirDeg: 90, gustsPerMin: 6,
+    turbulence: 0.6 }, makeRng(3), 25);
+  for (let t = 0; t < 60; t += 0.05) assert.ok(wf.sample(t).speed >= 0);
+});
