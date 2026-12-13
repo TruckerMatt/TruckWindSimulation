@@ -191,7 +191,7 @@ export class Simulation {
 // Run a short deterministic scenario and summarise it. opts.gustAt: time of a full gust.
 export function runScenario(inputs, seconds = 12, opts = {}) {
   const sim = new Simulation({ ...inputs, gustsPerMin: 0, turbulence: opts.turbulence ?? 0 },
-    opts.seed ?? 1);
+    opts.seed ?? 1, { warmup: opts.warmup ?? WARMUP_S });
   if (opts.dt) sim.dt = opts.dt;
   let gusted = opts.gustAt == null;
   while (sim.elapsed < seconds && !sim.failure) {
