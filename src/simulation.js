@@ -1,15 +1,17 @@
 // Simulation: ties vehicle, wind, aero, tires and driver together and watches for failures.
-import { buildVehicle, ROAD_MU } from './vehicle-config.js';
+import { buildVehicle } from './vehicle-config.js';
+import { airDensity, surfaceKey } from './environment.js';
 import { WindField, heightFactor, windVector } from './wind.js';
 import { makeRng } from './rng.js';
-import { evaluate, aeroBodies, NSTATE } from './dynamics.js';
+import { evaluate, aeroBodies, prepare, NSTATE, STEER_RATIO } from './dynamics.js';
 import { Driver } from './driver.js';
 import { mphToMs, DEG } from './units.js';
 
 export const DT = 0.005;
 export const LANE_HALF = 1.83;        // 12 ft lane
-export const SHOULDER = 3.0;          // beyond this past the lane edge = off the road
-const LIFT_TO_ROLLOVER_S = 0.25;      // sustained wheel lift that becomes a rollover
+export const SHOULDER = 3.0;          // right side: beyond this past the lane edge = off the road
+export const NEXT_LANE = 3.66;        // left side: a full adjacent lane, then the median
+const ROLLOVER_DEG = 12;              // body roll past which the rig is going over (well beyond lift-off)
 const JACKKNIFE_DEG = 25;
 const ENGINE_POWER = 330e3;           // W
 export const WARMUP_S = 30;           // hidden lead-in: wind builds while the driver settles
@@ -19,7 +21,9 @@ export class Simulation {
     this.inputs = { ...inputs };
     this.veh = buildVehicle(inputs);
     this.bodies = aeroBodies(this.veh);
-    this.mu = ROAD_MU[inputs.road] ?? ROAD_MU.dry;
+    this.pre = prepare(this.veh);
+    this.surface = surfaceKey(inputs.road);
+    this.rho = airDensity(inputs.altitudeFt ?? 0, inputs.tempF ?? 59);
     this.U = mphToMs(Math.max(1, inputs.speedMph));
     this.rng = makeRng(seed);
     // Random gusts and turbulence start when the visible run starts, so a warm-up
@@ -28,13 +32,13 @@ export class Simulation {
     const exp = inputs.exposure ?? 'open';
     this.hf = { tractor: heightFactor(this.veh.tractor.cpHeight, exp),
       trailer: heightFactor(this.veh.trailer.cpHeight, exp) };
-    this.driver = new Driver({ reactionS: inputs.reactionS ?? 1, wheelbase: this.veh.tractor.wheelbase });
+    this.driver = new Driver({ reactionS: inputs.reactionS ?? 0.6, wheelbase: this.veh.tractor.wheelbase });
     this.dt = DT;
     this.t = 0;
     this.cruiseI = 0;
     this.delta = 0;
     this.Fdrive = 0;
-    this.liftTimer = 0;
+    this.firstLift = null;
     this.failure = null;
     this.laneTime = 0;
     this.laneDeparted = false;
@@ -52,7 +56,9 @@ export class Simulation {
   }
 
   _resetPeaks() {
-    this.peaks = { ltrTrailer: 0, ltrDrive: 0, ltrSteer: 0, tireUse: 0, laneExcess: -Infinity };
+    this.peaks = { ltrTrailer: 0, ltrDrive: 0, ltrSteer: 0, tireUse: 0, laneExcess: -Infinity,
+      handWheelDeg: 0, rimForceLb: 0, ltrAxle: [0, 0, 0, 0, 0] };
+    this.firstLift = null;
     this.laneTime = 0;
     this.laneDeparted = false;
   }
@@ -70,7 +76,8 @@ export class Simulation {
 
   _ctx(t) {
     const w = this.wind.sample(t);
-    return { veh: this.veh, bodies: this.bodies, mu: this.mu, hf: this.hf,
+    return { veh: this.veh, pre: this.pre, bodies: this.bodies, surface: this.surface,
+      psi: this.veh.tirePsi, rho: this.rho, hf: this.hf,
       wind: windVector(w.speed, w.dirDeg), delta: this.delta, Fdrive: this.Fdrive, _w: w };
   }
 
@@ -149,8 +156,17 @@ export class Simulation {
       ltrSteer: Math.abs(aux.ltrSteer),
       useSteer: aux.useSteer, useDrive: aux.useDrive, useTrailer: aux.useTrailer,
       articulationDeg: art,
-      rollDeg: s[12] / DEG,
+      rollDeg: s[14] / DEG,               // trailer body roll
+      tractorRollDeg: s[12] / DEG,
       steerDeg: this.delta / DEG,
+      handWheelDeg: this.delta * STEER_RATIO / DEG,   // steering wheel vs straight-ahead in the cab
+      wheelsToRoadDeg: (s[2] + this.delta) / DEG,     // where the front tires point vs the road
+      crabDeg: s[2] / DEG,
+      rimForceLb: aux.rimForce / 4.44822,
+      ltrAxle: aux.ltr.map(Math.abs),
+      useAxle: aux.use,
+      liftedAxle: aux.lifted,
+      hydroplaning: aux.hydroplaning,
       apparentYawDeg: aux.beta2 / DEG,
       apparentSpeed: aux.apparent2,
       sideForceN: aux.sideForce2 + aux.sideForce1,
@@ -166,26 +182,38 @@ export class Simulation {
       p.ltrSteer = Math.max(p.ltrSteer, m.ltrSteer);
       p.tireUse = Math.max(p.tireUse, m.useSteer, m.useDrive, m.useTrailer);
       p.laneExcess = Math.max(p.laneExcess, m.laneExcess);
+      p.handWheelDeg = Math.max(p.handWheelDeg, Math.abs(m.handWheelDeg));
+      p.rimForceLb = Math.max(p.rimForceLb, Math.abs(m.rimForceLb));
+      for (let i = 0; i < 5; i++) p.ltrAxle[i] = Math.max(p.ltrAxle[i], m.ltrAxle[i]);
+      if (!this.firstLift) {
+        const i = m.liftedAxle.indexOf(true);
+        if (i >= 0) this.firstLift = { axle: this.veh.axles[i].name, t: m.t };
+      }
     }
   }
 
   _checkFailures(dt) {
     const m = this.metrics;
-    const maxLtr = Math.max(m.ltrTrailer, m.ltrDrive, m.ltrSteer);
-    this.liftTimer = maxLtr >= 1 ? this.liftTimer + dt : 0;
     if (m.laneExcess > 0) { this.laneTime += dt; this.laneDeparted = true; }
     const fail = (type, message) => { this.failure = { type, t: this.t, message }; };
-    if (this.liftTimer >= LIFT_TO_ROLLOVER_S) {
-      const which = m.ltrTrailer >= 1 ? 'trailer' : (m.ltrDrive >= 1 ? 'tractor drive axle' : 'steer axle');
-      fail('rollover', `Rollover: upwind wheels lifted (${which}) and the rig tipped over.`);
+    const rollMax = Math.max(Math.abs(m.rollDeg), Math.abs(m.tractorRollDeg));
+    // Off-road limits differ by side: to the right (−y) a 10 ft shoulder; to the left (+y)
+    // a whole adjacent lane, then the median edge.
+    const edge = m.farCornerY > 0 ? NEXT_LANE : SHOULDER;
+    if (rollMax > ROLLOVER_DEG) {
+      const which = Math.abs(m.rollDeg) >= Math.abs(m.tractorRollDeg) ? 'trailer' : 'tractor';
+      const first = this.firstLift ? ` First wheels off the ground: ${this.firstLift.axle}.` : '';
+      fail('rollover', `Rollover: the ${which} tipped past the point of no return.${first}`);
     } else if (Math.abs(m.articulationDeg) > JACKKNIFE_DEG) {
       if (m.useDrive > 0.95 && m.useDrive >= m.useTrailer) {
         fail('jackknife', 'Jackknife: tractor drive tires lost grip and the tractor swung around.');
       } else {
         fail('trailer-swing', 'Trailer swing: trailer tires lost grip and the trailer slid out.');
       }
-    } else if (m.laneExcess > SHOULDER) {
-      fail('off-road', 'Blown off the road: tires could not hold the rig against the wind.');
+    } else if (m.laneExcess > edge) {
+      fail('off-road', m.farCornerY > 0
+        ? 'Blown across the next lane: the wind pushed the rig all the way to the median.'
+        : 'Blown off the road: tires could not hold the rig against the wind.');
     }
   }
 }
@@ -207,5 +235,8 @@ export function runScenario(inputs, seconds = 12, opts = {}) {
     worstTireUse: p.tireUse,
     worstLane: p.laneExcess,
     laneDeparted: sim.laneDeparted,
+    peakHandWheelDeg: p.handWheelDeg,
+    peakRimForceLb: p.rimForceLb,
+    firstLift: sim.firstLift,
   };
 }

@@ -86,3 +86,51 @@ test('default gusty preset never fails during warm-up (steady wind alone is surv
     assert.equal(sim.failure, null, `seed ${seed}: ${sim.failure?.message}`);
   }
 });
+
+function gustRun(inputs, seconds = 12) {
+  const sim = new Simulation(inputs, 1);
+  let gusted = false, lifted = false, maxHitch = 0;
+  while (sim.elapsed < seconds && !sim.failure) {
+    if (!gusted && sim.elapsed > 2) { sim.triggerGust(1); gusted = true; }
+    sim.step();
+    lifted ||= sim.metrics.liftedAxle.some(Boolean);
+    maxHitch = Math.max(maxHitch, sim.hitchError());
+  }
+  return { sim, lifted, maxHitch };
+}
+
+test('brief wheel lift from a sharp gust recovers; a slow gust of the same peak tips the rig', () => {
+  const sharp = gustRun(steady({ windMph: 40, gustMph: 55, gustRiseS: 0.3 }));
+  assert.ok(sharp.lifted, 'wheels should lift');
+  assert.equal(sharp.sim.failure, null);
+  assert.ok(sharp.sim.firstLift.axle.startsWith('Trailer'));
+  const slow = gustRun(steady({ windMph: 40, gustMph: 55, gustRiseS: 2.5 }));
+  assert.equal(slow.sim.failure?.type, 'rollover');
+  assert.match(slow.sim.failure.message, /First wheels off the ground: Trailer/);
+});
+
+test('hitch stays joined (< 1 mm) through a severe gust', () => {
+  const r = gustRun(steady({ windMph: 40, gustMph: 60, gustRiseS: 0.3 }));
+  assert.ok(r.maxHitch < 1e-3, `hitch error ${r.maxHitch}`);
+});
+
+test('counter-steer: front tires point into the wind, more for stronger wind', () => {
+  const at = (w, cargoLb = 0) => {
+    const sim = new Simulation(steady({ windMph: w, cargoLb }), 1);
+    while (sim.elapsed < 5) sim.step();
+    return sim.metrics;
+  };
+  const a = at(20), b = at(35);
+  // Wind from 90° blows toward +y; holding the lane needs tires aimed upwind (−).
+  assert.ok(a.wheelsToRoadDeg < 0 && b.wheelsToRoadDeg < a.wheelsToRoadDeg, `${a.wheelsToRoadDeg} ${b.wheelsToRoadDeg}`);
+  assert.ok(b.crabDeg < 0, 'rig crabs nose into the wind');
+  // The trailer's push at the fifth wheel already yaws the cab upwind, so the hand wheel
+  // (relative to the cab) is small; it must stay plausible and grow with wind.
+  assert.ok(Math.abs(b.handWheelDeg) > Math.abs(a.handWheelDeg) && Math.abs(b.handWheelDeg) < 45);
+});
+
+test('wind from the left side pushes toward the shoulder; off-road message matches side', () => {
+  const r = runScenario(steady({ windMph: 75, windDirDeg: 270, road: 'ice', speedMph: 50 }), 15);
+  assert.ok(r.failure, 'expected a failure');
+  if (r.failure.type === 'off-road') assert.match(r.failure.message, /off the road/);
+});

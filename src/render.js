@@ -181,7 +181,7 @@ export function drawRear(canvas, sim, pal, tip) {
   ctx.fillStyle = pal.sky; ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = pal.asphalt; ctx.fillRect(0, gy, w, h - gy);
   const EX = 4;
-  let phi = sim.s[12] * EX;
+  let phi = sim.s[14] * EX;          // trailer body roll
   // Viewer behind the trailer: the rig's left (+y) is screen-left.
   const toScreen = (l, z) => ({ x: cx - l * k, y: gy - z * k });
   const half = R.track / 2;

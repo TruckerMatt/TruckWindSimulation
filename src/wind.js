@@ -31,6 +31,8 @@ export class WindField {
     this.gustExcess = Math.max(0, mphToMs(inputs.gustMph ?? inputs.windMph) - this.mean);
     this.dirDeg = inputs.windDirDeg ?? 90;
     this.rate = Math.max(0, inputs.gustsPerMin ?? 0) / 60;
+    // Rise time: calm-to-peak time of a 1-cosine gust (half its duration).
+    this.rise = Math.max(0.2, inputs.gustRiseS ?? 2.5);
     this.sigmaU = Math.max(0, inputs.turbulence ?? 0) * this.mean;
     this.sigmaV = 0.8 * this.sigmaU;
     this.tau = TURB_LENGTH / Math.max(5, vehicleSpeed);
@@ -41,8 +43,8 @@ export class WindField {
     this.prev = this._value(0); this.cur = this.prev;
   }
 
-  triggerGust(t, scale = 1) {
-    this.gusts.push({ t0: t, dur: 4, amp: this.gustExcess * scale });
+  triggerGust(t, scale = 1, rise = this.rise) {
+    this.gusts.push({ t0: t, dur: 1.6 * rise, amp: this.gustExcess * scale });
   }
 
   _gustAt(t) {
@@ -71,8 +73,9 @@ export class WindField {
     this.u = a * this.u + b * this.sigmaU * this.rng.normal() * on;
     this.v = a * this.v + b * this.sigmaV * this.rng.normal() * on;
     while (this.tNext <= t) {
-      // Most gusts reach 60-100% of the reported peak; duration 3-8 s.
-      this.gusts.push({ t0: this.tNext, dur: this.rng.range(3, 8),
+      // Most gusts reach 60-100% of the reported peak; rise 0.6-1.6x the setting
+      // (3-8 s long at the default 2.5 s rise).
+      this.gusts.push({ t0: this.tNext, dur: 2 * this.rise * this.rng.range(0.6, 1.6),
         amp: this.gustExcess * this.rng.range(0.6, 1.0) });
       this.tNext += this.rng.exponential(this.rate);
     }
