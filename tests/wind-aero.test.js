@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeRng } from '../src/rng.js';
 import { WindField, heightFactor, windVector } from '../src/wind.js';
-import { apparentWind, aeroForces, sideForceCoef } from '../src/aero.js';
+import { apparentWind, aeroForces, sideForceCoef, liftCoef, rollArmFactor } from '../src/aero.js';
 import { mphToMs, DEG } from '../src/units.js';
 
 const close = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
@@ -36,10 +36,18 @@ test('headwind and tailwind give no side force and no NaN', () => {
   assert.ok([f.Fx, f.Fy, f.Mz, f.lift, ra.beta].every(Number.isFinite));
 });
 
-test('side force coefficient shape', () => {
+test('side force coefficient follows the measured trailer curve', () => {
   close(sideForceCoef(0), 0, 1e-9);
-  assert.ok(sideForceCoef(30 * DEG) > 0.6 && sideForceCoef(30 * DEG) < 0.75);
-  close(sideForceCoef(90 * DEG), 1.0, 1e-9);
+  const c90 = sideForceCoef(90 * DEG);
+  assert.ok(c90 > 1.3 && c90 < 1.55, `${c90}`);                     // ≈1.42 on side area
+  close(sideForceCoef(30 * DEG) / c90, 6.066 / 14.323, 1e-6);       // 30°: 0.42 of the 90° value
+  assert.ok(sideForceCoef(100 * DEG) > 0.98 * c90);                 // plateau past 90°
+  assert.ok(sideForceCoef(60 * DEG, 'tractor') > sideForceCoef(90 * DEG, 'tractor'));   // tractor peaks near 55°
+});
+
+test('lift peaks near 30–35° yaw and the side force acts higher there than at 90°', () => {
+  assert.ok(liftCoef(32 * DEG) > 3 * liftCoef(90 * DEG));
+  assert.ok(rollArmFactor(25 * DEG) > 1.05 && rollArmFactor(90 * DEG) === 1);
 });
 
 test('triggered gust peaks within 5% of gust speed', () => {

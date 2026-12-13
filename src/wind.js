@@ -6,10 +6,25 @@ import { mphToMs, DEG } from './units.js';
 const ALPHA = { open: 0.14, trees: 0.22, bridge: 0.14 };
 const BRIDGE_ELEVATION = 15; // m above surrounding terrain
 
-export function heightFactor(h, exposure = 'open') {
-  const alpha = ALPHA[exposure] ?? ALPHA.open;
+// Gust speeds vary less with height than the mean wind: a 3 s gust profile is flatter
+// (ASCE 7 open terrain: exponent ≈ 1/9.5 for gusts against ≈ 1/7 for the mean).
+const GUST_ALPHA_RATIO = 0.75;
+
+export function heightFactor(h, exposure = 'open', gust = false) {
+  const alpha = (ALPHA[exposure] ?? ALPHA.open) * (gust ? GUST_ALPHA_RATIO : 1);
   const z = Math.max(0.5, h) + (exposure === 'bridge' ? BRIDGE_ELEVATION : 0);
   return Math.pow(z / 10, alpha);
+}
+
+// Speed at height h for a 10 m speed s, given the 10 m mean and gust peak: the mean part
+// scales with the mean-wind profile and the excess over it blends to the gust profile,
+// so the reported peak arrives at the vehicle as peak × (gust factor).
+export function speedAtHeight(s, mean, peak, h, exposure = 'open', cache = null) {
+  if (cache && cache.h !== h) Object.assign(cache, { h, fm: heightFactor(h, exposure), fg: heightFactor(h, exposure, true) });
+  const fm = cache ? cache.fm : heightFactor(h, exposure), fg = cache ? cache.fg : heightFactor(h, exposure, true);
+  if (!(peak > mean + 1e-6)) return s * fm;
+  const k = (peak * fg - mean * fm) / (peak - mean);
+  return Math.max(0, mean * fm + (s - mean) * k);
 }
 
 // World/road frame: +x is direction of travel, +y is left.

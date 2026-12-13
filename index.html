@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Truck crosswind simulator</title>
-<meta name="claude:search" content="Interactive physics simulator of a tractor-semitrailer driving in crosswind and gusts. A 3D chase view with a force overlay shows the rig leaning and crabbing. Sliders set truck speed, wind, gusts and gust rise time, trailer type, cargo weight and placement, tandem and fifth-wheel position, tire pressure, nine road surfaces, elevation, temperature and driver reaction. A top-down highway view, rear view, five-axle wheel-load readout, scale ticket, steering-wheel counter-steer gauge with rim pull, and strip charts show rollover, tire-slide and lane-drift margins. A speed-versus-wind risk map marks safe, caution and danger zones, and a math section shows the equations with live values, static rollover threshold and critical crosswind.">
+<meta name="claude:search" content="Interactive physics simulator of a tractor-semitrailer driving in crosswind and gusts, as a single, doubles, triples or Rocky Mountain double. A 3D chase view with a force overlay shows the rig leaning and crabbing. Sliders set truck speed, wind, gusts and gust rise time, trailer type, cargo weight and placement, tandem and fifth-wheel position, tire pressure, nine road surfaces, elevation, temperature and driver reaction. A top-down highway view, rear view, per-axle wheel-load readout, scale ticket, steering-wheel counter-steer gauge with rim pull, and strip charts show rollover, tire-slide and lane-drift margins. A speed-versus-wind risk map marks safe, caution and danger zones, and a math section shows the equations with live values, static rollover threshold and critical crosswind.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
@@ -42,10 +42,10 @@
         <label class="inline"><input type="checkbox" id="leanx"> Lean ×3</label>
       </div>
       <ul class="legend" id="legend">
-        <li><i style="background:var(--accent)"></i>Wind force on cab and trailer</li>
+        <li><i style="background:var(--accent)"></i>Wind force on cab and trailers</li>
         <li><i style="background:var(--safe)"></i>Tire side force (turns <b class="cy">yellow</b>, then <b class="rd">red</b> near the grip limit)</li>
         <li><i style="background:#3d8bfd"></i>Drive tires pulling</li>
-        <li><i style="background:#a25cf6"></i>Fifth-wheel push between trailer and tractor</li>
+        <li><i style="background:#a25cf6"></i>Push at each hitch (fifth wheel or pintle)</li>
         <li><i class="ring"></i>Ground arcs: share of each axle’s grip in use</li>
         <li class="scale">1 m of arrow = 2 kN (450 lb). Drag the view to look around.</li>
       </ul>
@@ -66,8 +66,8 @@
       <p class="note">Lane view from above. Front-wheel steer drawn 4× actual.</p>
       <div class="pair">
         <div class="rear">
-          <canvas id="rear" aria-label="Rear view of the trailer leaning in the wind"></canvas>
-          <p class="note">Looking from behind. Lean and wheel lift drawn 3× actual.</p>
+          <canvas id="rear" aria-label="Rear view of the last trailer leaning in the wind"></canvas>
+          <p class="note">Looking from behind at the last trailer. Lean and wheel lift drawn 3× actual.</p>
         </div>
         <div class="gauges" id="gauges"></div>
       </div>

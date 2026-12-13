@@ -1,9 +1,9 @@
 // Simulation: ties vehicle, wind, aero, tires and driver together and watches for failures.
 import { buildVehicle } from './vehicle-config.js';
 import { airDensity, surfaceKey } from './environment.js';
-import { WindField, heightFactor, windVector } from './wind.js';
+import { WindField, speedAtHeight, heightFactor, windVector } from './wind.js';
 import { makeRng } from './rng.js';
-import { evaluate, aeroBodies, prepare, NSTATE, STEER_RATIO } from './dynamics.js';
+import { evaluate, aeroBodies, prepare, STEER_RATIO } from './dynamics.js';
 import { Driver } from './driver.js';
 import { mphToMs, DEG } from './units.js';
 
@@ -13,6 +13,8 @@ export const SHOULDER = 3.0;          // right side: beyond this past the lane e
 export const NEXT_LANE = 3.66;        // left side: a full adjacent lane, then the median
 const ROLLOVER_HARD_DEG = 40;         // safety stop: the roll model is not meant for bigger angles
 const JACKKNIFE_DEG = 25;
+const TRAILER_SWING_DEG = 30;
+const FOLDING_DEG = 15;               // leaving the road while this folded is a jackknife / swing         // rear trailer swung this far off the trailer ahead
 const ENGINE_POWER = 330e3;           // W
 export const WARMUP_S = 30;           // hidden lead-in: wind builds while the driver settles
 
@@ -29,9 +31,11 @@ export class Simulation {
     // Random gusts and turbulence start when the visible run starts, so a warm-up
     // failure means the steady wind alone was too much.
     this.wind = new WindField(inputs, this.rng, this.U, { gustStart: warmup });
-    const exp = inputs.exposure ?? 'open';
-    this.hf = { tractor: heightFactor(this.veh.tractor.cpHeight, exp),
-      trailer: heightFactor(this.veh.trailer.cpHeight, exp) };
+    this.exposure = inputs.exposure ?? 'open';
+    // mean-wind height factors, for readouts and drawing
+    this.hf = { tractor: heightFactor(this.veh.tractor.cpHeight, this.exposure),
+      trailer: heightFactor(this.veh.trailer.cpHeight, this.exposure) };
+    this.L = this.pre.L;
     this.driver = new Driver({ reactionS: inputs.reactionS ?? 0.6, wheelbase: this.veh.tractor.wheelbase });
     this.dt = DT;
     this.t = 0;
@@ -45,11 +49,7 @@ export class Simulation {
     this.laneDeparted = false;
     this.windNow = this.wind.sample(0);
 
-    const T = this.veh.tractor, R = this.veh.trailer;
-    const s = new Array(NSTATE).fill(0);
-    s[3] = -(T.hitch + R.hitch);
-    s[6] = this.U; s[9] = this.U;
-    this.s = s;
+    this.s = initialState(this.veh, this.pre, this.U);
     this.tStart = 0;
     this._resetPeaks();
     this._refresh();
@@ -58,7 +58,8 @@ export class Simulation {
 
   _resetPeaks() {
     this.peaks = { ltrTrailer: 0, ltrDrive: 0, ltrSteer: 0, tireUse: 0, laneExcess: -Infinity,
-      handWheelDeg: 0, rimForceLb: 0, ltrAxle: [0, 0, 0, 0, 0], liftGapIn: 0, landings: 0 };
+      handWheelDeg: 0, rimForceLb: 0, ltrAxle: this.veh.axles.map(() => 0), liftGapIn: 0, landings: 0,
+      rearSwingDeg: 0 };
     this.wasLifted = false;
     this.firstLift = null;
     this.firstSlide = null;
@@ -79,53 +80,57 @@ export class Simulation {
 
   _ctx(t) {
     const w = this.wind.sample(t);
+    const mean = this.wind.mean, peak = mean + this.wind.gustExcess;
+    const windB = this.bodies.map((b) => (b ? windVector(speedAtHeight(w.speed, mean, peak, b.cpHeight, this.exposure, b.hfCache ||= {}), w.dirDeg) : null));
     return { veh: this.veh, pre: this.pre, bodies: this.bodies, surface: this.surface,
-      psi: this.veh.tirePsi, rho: this.rho, hf: this.hf,
-      wind: windVector(w.speed, w.dirDeg), delta: this.delta, Fdrive: this.Fdrive, _w: w };
+      psi: this.veh.tirePsi, rho: this.rho, windB, delta: this.delta, Fdrive: this.Fdrive, _w: w };
+  }
+
+  // Position, heading and body roll of unit b.
+  pose(b) {
+    const L = this.L, s = this.s;
+    return { x: s[L.pos + 3 * b], y: s[L.pos + 3 * b + 1], psi: s[L.pos + 3 * b + 2], phi: s[L.roll + 2 * this.pre.rollOf[b]] };
   }
 
   triggerGust(scale = 1) { this.wind.triggerGust(this.t, scale); }
 
-  hitchError() { return Math.hypot(this.aux.hitchPos.x, this.aux.hitchPos.y); }
+  hitchError() { return this.aux.hitchErr; }
 
-  // World-frame outline corners of tractor and trailer.
+  // World-frame outline corners of every unit (index = unit).
   outlines() {
-    const T = this.veh.tractor, R = this.veh.trailer, s = this.s;
-    const box = (x, y, psi, front, len, w) => {
-      const c = Math.cos(psi), sn = Math.sin(psi), hw = w / 2;
-      return [[front, hw], [front, -hw], [front - len, -hw], [front - len, hw]]
-        .map(([bx, by]) => ({ x: x + c * bx - sn * by, y: y + sn * bx + c * by }));
-    };
-    return {
-      tractor: box(s[0], s[1], s[2], T.steer + 1.0, T.length, T.width),
-      trailer: box(s[3], s[4], s[5], R.hitch + R.kingpinFromFront, R.length, R.width),
-    };
+    return this.veh.units.map((u, b) => {
+      const p = this.pose(b);
+      const c = Math.cos(p.psi), sn = Math.sin(p.psi), hw = u.width / 2, front = u.frontX;
+      return [[front, hw], [front, -hw], [front - u.length, -hw], [front - u.length, hw]]
+        .map(([bx, by]) => ({ x: p.x + c * bx - sn * by, y: p.y + sn * bx + c * by }));
+    });
   }
 
   step(dt = this.dt) {
     if (this.failure) return;
-    const s = this.s, t = this.t;
-    const u = Math.cos(s[2]) * s[6] + Math.sin(s[2]) * s[7];
+    const s = this.s, t = this.t, L = this.L;
+    const u = Math.cos(s[2]) * s[L.vel] + Math.sin(s[2]) * s[L.vel + 1];
 
     // Drivers judge drift by where the rig is going (course), not where the nose points.
     // They also watch the trailer in the mirrors: aim to centre the whole rig
-    // (midpoint of tractor and trailer tandem), riding upwind when the trailer crabs.
-    const R = this.veh.trailer;
-    const yTandem = s[4] - Math.sin(s[5]) * R.axle;
-    this.driver.observe(t, 0.5 * (s[1] + yTandem), Math.atan2(s[7], s[6]), s[8]);
+    // (midpoint of tractor and lead trailer axles), riding upwind when the trailer crabs.
+    const R = this.veh.trailer, pT = this.pose(1);
+    const yTandem = pT.y - Math.sin(pT.psi) * R.axle;
+    this.driver.observe(t, 0.5 * (s[1] + yTandem), Math.atan2(s[L.vel + 1], s[L.vel]), s[L.vel + 2]);
     this.delta = this.driver.update(t, dt, Math.max(u, 1));
 
     // Cruise control on tractor speed (PI), limited by engine power and traction.
     const e = this.U - u;
     this.cruiseI = Math.max(-50, Math.min(50, this.cruiseI + e * dt));
-    const mTot = this.veh.tractor.mass + this.veh.trailer.mass;
+    const mTot = this.veh.units.reduce((acc, x) => acc + x.mass, 0);
     this.Fdrive = Math.min(ENGINE_POWER / Math.max(u, 2), mTot * (0.8 * e + 0.15 * this.cruiseI));
 
     const add = (a, b, k) => a.map((v, i) => v + k * b[i]);
-    const k1 = evaluate(s, this._ctx(t)).ds;
-    const k2 = evaluate(add(s, k1, dt / 2), this._ctx(t + dt / 2)).ds;
-    const k3 = evaluate(add(s, k2, dt / 2), this._ctx(t + dt / 2)).ds;
-    const k4 = evaluate(add(s, k3, dt), this._ctx(t + dt)).ds;
+    const c = (tt) => { const x = this._ctx(tt); x.dsOnly = true; return x; };
+    const k1 = evaluate(s, c(t)).ds;
+    const k2 = evaluate(add(s, k1, dt / 2), c(t + dt / 2)).ds;
+    const k3 = evaluate(add(s, k2, dt / 2), c(t + dt / 2)).ds;
+    const k4 = evaluate(add(s, k3, dt), c(t + dt)).ds;
     this.s = s.map((v, i) => v + (dt / 6) * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
     this.t = t + dt;
 
@@ -145,9 +150,14 @@ export class Simulation {
     const s = this.s;
     const ol = this.outlines();
     let far = 0;
-    for (const p of [...ol.tractor, ...ol.trailer]) if (Math.abs(p.y) > Math.abs(far)) far = p.y;
-    let art = (s[2] - s[5]) / DEG;
-    art = ((art + 180) % 360 + 360) % 360 - 180;
+    for (const p of ol.flat()) if (Math.abs(p.y) > Math.abs(far)) far = p.y;
+    const wrap = (a) => ((a / DEG + 180) % 360 + 360) % 360 - 180;
+    const art = wrap(s[2] - this.pose(1).psi);
+    // swing of each later trailer against the trailer ahead of it
+    const tIdx = this.veh.units.map((x, b) => (x.kind === 'trailer' ? b : -1)).filter((b) => b >= 0);
+    const rearSwing = tIdx.slice(1).map((b, k) => wrap(this.pose(b).psi - this.pose(tIdx[k]).psi));
+    const rearSwingMax = rearSwing.reduce((m2, x) => (Math.abs(x) > Math.abs(m2) ? x : m2), 0);
+    const lastT = tIdx[tIdx.length - 1];
     this.metrics = {
       t: this.t - (this.tStart ?? 0),
       speed: aux.u1,
@@ -159,8 +169,11 @@ export class Simulation {
       ltrSteer: Math.abs(aux.ltrSteer),
       useSteer: aux.useSteer, useDrive: aux.useDrive, useTrailer: aux.useTrailer,
       articulationDeg: art,
-      rollDeg: s[14] / DEG,               // trailer body roll
-      tractorRollDeg: s[12] / DEG,
+      rearSwingDeg: rearSwingMax,
+      rearOffset: this.pose(lastT).y,
+      rollDeg: this.pose(1).phi / DEG,    // lead trailer body roll
+      tractorRollDeg: this.pose(0).phi / DEG,
+      bodyRollDeg: this.veh.units.map((_, b) => this.pose(b).phi / DEG),
       steerDeg: this.delta / DEG,
       handWheelDeg: this.delta * STEER_RATIO / DEG,   // steering wheel vs straight-ahead in the cab
       wheelsToRoadDeg: (s[2] + this.delta) / DEG,     // where the front tires point vs the road
@@ -175,7 +188,7 @@ export class Simulation {
       hydroplaning: aux.hydroplaning,
       apparentYawDeg: aux.beta2 / DEG,
       apparentSpeed: aux.apparent2,
-      sideForceN: aux.sideForce2 + aux.sideForce1,
+      sideForceN: aux.sideForceTotal,
       windSpeed: this.windNow.speed,
       windDirDeg: this.windNow.dirDeg,
       gust: this.windNow.gust,
@@ -190,7 +203,8 @@ export class Simulation {
       p.laneExcess = Math.max(p.laneExcess, m.laneExcess);
       p.handWheelDeg = Math.max(p.handWheelDeg, Math.abs(m.handWheelDeg));
       p.rimForceLb = Math.max(p.rimForceLb, Math.abs(m.rimForceLb));
-      for (let i = 0; i < 5; i++) p.ltrAxle[i] = Math.max(p.ltrAxle[i], m.ltrAxle[i]);
+      for (let i = 0; i < p.ltrAxle.length; i++) p.ltrAxle[i] = Math.max(p.ltrAxle[i], m.ltrAxle[i]);
+      p.rearSwingDeg = Math.max(p.rearSwingDeg, Math.abs(m.rearSwingDeg));
       p.liftGapIn = Math.max(p.liftGapIn, ...m.liftGapIn);
       const up = m.liftedAxle.some(Boolean);
       if (this.wasLifted && !up) { p.landings++; this.lastLanding = m.t; }   // wheels set back down
@@ -212,30 +226,46 @@ export class Simulation {
     const fail = (type, message) => { this.failure = { type, t: this.t, message }; };
     // Point of no return: a body's centre of gravity has moved past its downwind tire edge,
     // so gravity now helps tip it over.
-    const tip = this.aux.tipRatio.map(Math.abs);
-    const rollMax = Math.max(Math.abs(m.rollDeg), Math.abs(m.tractorRollDeg));
+    const units = this.veh.units;
+    const tip = this.aux.tipRatio.map((x, b) => (units[b].kind === 'dolly' ? 0 : Math.abs(x)));
+    const rollMax = Math.max(...m.bodyRollDeg.map(Math.abs));
+    const worst = tip.indexOf(Math.max(...tip));
     // Off-road limits differ by side: to the right (−y) a 10 ft shoulder; to the left (+y)
     // a whole adjacent lane, then the median edge.
     const edge = m.farCornerY > 0 ? NEXT_LANE : SHOULDER;
-    if (tip[0] >= 1 || tip[1] >= 1 || rollMax > ROLLOVER_HARD_DEG) {
-      const which = tip[1] >= tip[0] ? 'trailer' : 'tractor';
+    if (tip[worst] >= 1 || rollMax > ROLLOVER_HARD_DEG) {
+      const u = units[worst];
+      const which = u.kind === 'tractor' ? 'tractor' : units.length > 2 ? u.name.toLowerCase() : 'trailer';
       const first = this.firstLift ? ` First wheels off the ground: ${this.firstLift.axle}.` : '';
       fail('rollover', `Rollover: the ${which}’s centre of gravity went past its downwind tires.${first}`);
-    } else if (Math.abs(m.articulationDeg) > JACKKNIFE_DEG) {
+    } else if (Math.abs(m.articulationDeg) > JACKKNIFE_DEG
+      || (m.laneExcess > edge && Math.abs(m.articulationDeg) > FOLDING_DEG)) {
       // Which tires let go first decides the mode: drive tires sliding lets the tractor
       // spin into the trailer (jackknife); trailer tires sliding swings the trailer out.
       const kind = this.firstSlide?.kind ?? (m.slidingAxle.slice(1, 3).some(Boolean) ? 'drive' : 'trailer');
+      const off = m.laneExcess > edge ? ' The rig slid off the road while folding.' : '';
       if (kind === 'drive') {
-        fail('jackknife', 'Jackknife: tractor drive tires lost grip and the tractor swung around.');
+        fail('jackknife', `Jackknife: tractor drive tires lost grip and the tractor swung around.${off}`);
       } else {
-        fail('trailer-swing', 'Trailer swing: trailer tires lost grip and the trailer slid out.');
+        fail('trailer-swing', `Trailer swing: trailer tires lost grip and the trailer slid out.${off}`);
       }
+    } else if (Math.abs(m.rearSwingDeg) > TRAILER_SWING_DEG) {
+      fail('trailer-swing', 'Trailer swing: a rear trailer slid out behind the one ahead of it.');
     } else if (m.laneExcess > edge) {
       fail('off-road', m.farCornerY > 0
         ? 'Blown across the next lane: the wind pushed the rig all the way to the median.'
         : 'Blown off the road: tires could not hold the rig against the wind.');
     }
   }
+}
+
+// Straight-ahead start: every unit in line, coupled, moving at speed U.
+export function initialState(veh, pre, U) {
+  const L = pre.L, s = new Array(L.size).fill(0);
+  let x = 0;
+  veh.couplings.forEach((c) => { x += c.xLead - c.xFollow; s[L.pos + 3 * c.follow] = x; });
+  veh.units.forEach((_, b) => { s[L.vel + 3 * b] = U; });
+  return s;
 }
 
 // Run a short deterministic scenario and summarise it. opts.gustAt: time of a full gust.
@@ -258,5 +288,6 @@ export function runScenario(inputs, seconds = 12, opts = {}) {
     peakHandWheelDeg: p.handWheelDeg,
     peakRimForceLb: p.rimForceLb,
     firstLift: sim.firstLift,
+    rearSwingDeg: p.rearSwingDeg,
   };
 }

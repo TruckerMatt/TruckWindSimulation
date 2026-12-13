@@ -42,10 +42,15 @@ export class TopView {
 
   draw(sim, pal, dtReal) {
     const { ctx, w, h } = fit(this.canvas);
-    const s = sim.s;
+    const units = sim.veh.units, last = units.length - 1;
     const yTop = LANE_HALF + LANE_W + 1.2, yBot = -LANE_HALF - SHOULDER - 2.5;
-    const k = Math.min(w / (w < 600 ? 28 : 42), h / (yTop - yBot));
-    const camX = (s[0] + s[3]) / 2 + 3;
+    const ol = sim.outlines();
+    // frame the whole rig: from the tractor's nose to the last trailer's tail
+    const p0 = sim.pose(0);
+    const nose = p0.x + units[0].frontX, tail = Math.min(...ol[last].map((p) => p.x));
+    const span = Math.max(w < 600 ? 28 : 42, nose - tail + 10);
+    const k = Math.min(w / span, h / (yTop - yBot));
+    const camX = (nose + tail) / 2;
     const midY = (yTop + yBot) / 2;
     const X = (x) => (x - camX) * k + w / 2;
     const Y = (y) => h / 2 - (y - midY) * k;
@@ -70,9 +75,8 @@ export class TopView {
       ctx.fillStyle = pal.line; ctx.fillRect(X(x), Y(-LANE_HALF - SHOULDER - 0.6), 0.15 * k, 0.6 * k);
     }
 
-    // trail of trailer rear
-    const ol = sim.outlines();
-    const rear = { x: (ol.trailer[2].x + ol.trailer[3].x) / 2, y: (ol.trailer[2].y + ol.trailer[3].y) / 2 };
+    // trail of the last trailer's rear
+    const rear = { x: (ol[last][2].x + ol[last][3].x) / 2, y: (ol[last][2].y + ol[last][3].y) / 2 };
     if (sim.t - this.lastTrail > 0.1) { this.trail.push(rear); this.lastTrail = sim.t; if (this.trail.length > 200) this.trail.shift(); }
     ctx.strokeStyle = pal.accent; ctx.globalAlpha = 0.5; ctx.lineWidth = 2; ctx.beginPath();
     this.trail.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
@@ -84,48 +88,51 @@ export class TopView {
       ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
       ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
     };
-    const T = sim.veh.tractor, R = sim.veh.trailer;
-    const wheel = (bx, by, psi, ox, oy, len, wid, steer, color) => {
-      const c = Math.cos(psi), sn = Math.sin(psi);
-      const cx = bx + c * ox - sn * oy, cy = by + sn * ox + c * oy;
-      const a = psi + steer, ca = Math.cos(a), sa = Math.sin(a);
+    const T = sim.veh.tractor;
+    const wheel = (b, ox, oy, len, wid, steer, color) => {
+      const p = sim.pose(b), c = Math.cos(p.psi), sn = Math.sin(p.psi);
+      const cx = p.x + c * ox - sn * oy, cy = p.y + sn * ox + c * oy;
+      const a = p.psi + steer, ca = Math.cos(a), sa = Math.sin(a);
       const pts = [[len / 2, wid / 2], [len / 2, -wid / 2], [-len / 2, -wid / 2], [-len / 2, wid / 2]]
         .map(([u, v]) => ({ x: cx + ca * u - sa * v, y: cy + sa * u + ca * v }));
       poly(pts, color);
     };
-    const tireCol = (use) => (use > 0.95 ? pal.danger : use > 0.7 ? pal.caution : pal.tire);
-    // trailer tandem wheels
-    for (const dx of [-0.65, 0.65]) for (const side of [1, -1]) {
-      wheel(s[3], s[4], s[5], -R.axle + dx, side * 0.95, 1.0, 0.55, 0, tireCol(m.useTrailer));
-    }
-    // tractor wheels
-    for (const side of [1, -1]) {
-      wheel(s[0], s[1], s[2], T.steer, side * 1.0, 1.0, 0.35, sim.delta * STEER_DRAW_X, tireCol(m.useSteer));
-      for (const dx of [-0.65, 0.65]) wheel(s[0], s[1], s[2], -T.drive + dx, side * 0.95, 1.0, 0.55, 0, tireCol(m.useDrive));
-    }
-    // tractor: frame, cab, hood
-    const c1 = Math.cos(s[2]), s1 = Math.sin(s[2]);
-    const part = (fx, len, hw, fill) => {
-      const pts = [[fx, hw], [fx, -hw], [fx - len, -hw], [fx - len, hw]]
-        .map(([u, v]) => ({ x: s[0] + c1 * u - s1 * v, y: s[1] + s1 * u + c1 * v }));
-      poly(pts, fill);
+    const local = (b, u, v) => {
+      const p = sim.pose(b), c = Math.cos(p.psi), sn = Math.sin(p.psi);
+      return { x: p.x + c * u - sn * v, y: p.y + sn * u + c * v };
     };
-    part(T.steer + 1.0 - 2.2, T.length - 2.2, 0.55, pal.tire);
-    poly(ol.trailer, pal.trailer, pal.muted);
-    // roof ribs
-    ctx.strokeStyle = pal.rule; ctx.lineWidth = 1;
-    const c2 = Math.cos(s[5]), s2 = Math.sin(s[5]);
-    const front2 = R.hitch + R.kingpinFromFront;
-    for (let d = 1.2; d < R.length; d += 1.2) {
-      const bx = front2 - d;
-      ctx.beginPath();
-      ctx.moveTo(X(s[3] + c2 * bx - s2 * R.width / 2), Y(s[4] + s2 * bx + c2 * R.width / 2));
-      ctx.lineTo(X(s[3] + c2 * bx + s2 * R.width / 2), Y(s[4] + s2 * bx - c2 * R.width / 2));
-      ctx.stroke();
+    const part = (b, fx, len, hw, fill) => poly([[fx, hw], [fx, -hw], [fx - len, -hw], [fx - len, hw]].map(([u, v]) => local(b, u, v)), fill);
+    const tireCol = (use) => (use > 0.95 ? pal.danger : use > 0.7 ? pal.caution : pal.tire);
+    // wheels of every axle (duals drawn as one wide tire)
+    sim.veh.axles.forEach((a, i) => {
+      for (const side of [1, -1]) {
+        if (a.kind === 'steer') wheel(a.body, a.x, side * 1.0, 1.0, 0.35, sim.delta * STEER_DRAW_X, tireCol(m.useAxle[i]));
+        else wheel(a.body, a.x, side * 0.95, 1.0, 0.55, 0, tireCol(m.useAxle[i]));
+      }
+    });
+    // tractor frame; dollies as drawbar and frame
+    part(0, T.steer + 1.0 - 2.2, T.length - 2.2, 0.55, pal.tire);
+    units.forEach((u, b) => {
+      if (u.kind !== 'dolly') return;
+      const a = local(b, u.frontX, 0), c = local(b, 0.4, 0);
+      ctx.strokeStyle = pal.tire; ctx.lineWidth = Math.max(2, 0.15 * k);
+      ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(c.x), Y(c.y)); ctx.stroke();
+      part(b, 0.5, 1.0, 0.9, pal.tire);
+    });
+    // trailer boxes with roof ribs, rear first so overlaps look right
+    for (let b = last; b >= 1; b--) {
+      const u = units[b];
+      if (u.kind !== 'trailer') continue;
+      poly(ol[b], pal.trailer, pal.muted);
+      ctx.strokeStyle = pal.rule; ctx.lineWidth = 1;
+      for (let d = 1.2; d < u.length; d += 1.2) {
+        const p = local(b, u.frontX - d, u.width / 2), q = local(b, u.frontX - d, -u.width / 2);
+        ctx.beginPath(); ctx.moveTo(X(p.x), Y(p.y)); ctx.lineTo(X(q.x), Y(q.y)); ctx.stroke();
+      }
     }
     const front1 = T.steer + 1.0;
-    part(front1, 2.0, 1.05, pal.cab);
-    part(front1 - 2.0, 2.4, T.width / 2, pal.cab);
+    part(0, front1, 2.0, 1.05, pal.cab);
+    part(0, front1 - 2.0, 2.4, T.width / 2, pal.cab);
 
     // wind streaks: particles move with the wind over the ground
     const ws = sim.windNow;
@@ -156,7 +163,7 @@ export class TopView {
     ctx.font = '600 13px Overpass, sans-serif';
     ctx.fillStyle = pal.line; ctx.textBaseline = 'middle';
     ctx.fillText('Shoulder', 8, Y(-LANE_HALF - SHOULDER / 2));
-    ctx.fillText('Your lane', 8, Y(0) - (Math.abs(Y(0) - Y(s[1])) < 18 ? 0 : 0));
+    ctx.fillText('Your lane', 8, Y(0));
     ctx.fillText('Passing lane', 8, Y(LANE_HALF + LANE_W / 2));
     // wind arrow badge
     const dirTxt = `Wind ${msToMph(ws.speed).toFixed(0)} mph${ws.gust > 0.5 ? ' (gust)' : ''}`;
@@ -178,23 +185,30 @@ export const LEAN_DRAW_X = 3;    // rear-view lean is drawn this many times actu
 // ---------- rear view ----------
 export function drawRear(canvas, sim, pal, tip) {
   const { ctx, w, h } = fit(canvas);
-  const R = sim.veh.trailer, m = sim.metrics;
+  // the last trailer: what a driver behind the rig sees
+  const units = sim.veh.units;
+  let bR = units.length - 1;
+  while (units[bR].kind !== 'trailer') bR--;
+  const R = units[bR], m = sim.metrics;
+  const axI = sim.veh.axles.map((a, i) => (a.body === bR ? i : -1)).filter((i) => i >= 0);
+  const ax0 = sim.veh.axles[axI[0]];
   const k = Math.min(w / 6.5, (h - 30) / 4.6);
   const cx = w / 2, gy = h - 34;
   ctx.fillStyle = pal.sky; ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = pal.asphalt; ctx.fillRect(0, gy, w, h - gy);
-  const phi = Math.max(-0.7, Math.min(0.7, sim.s[14] * LEAN_DRAW_X));   // trailer body roll
+  const phi = Math.max(-0.7, Math.min(0.7, sim.pose(bR).phi * LEAN_DRAW_X));   // trailer body roll
+  const ltrR = axI.reduce((acc, i) => (Math.abs(sim.aux.ltr[i]) > Math.abs(acc) ? sim.aux.ltr[i] : acc), 0);
   // Viewer behind the trailer: the rig's left (+y) is screen-left.
   const toScreen = (l, z) => ({ x: cx - l * k, y: gy - z * k });
-  const half = R.track / 2;
+  const half = ax0.track / 2;
   // Tip-over animation pivots about the downwind tire line.
-  const pivotL = Math.sign(sim.aux.ltrTrailer || 1) * (half + 0.3);
+  const pivotL = Math.sign(ltrR || 1) * (half + 0.3);
   const rot = (l, z, a, pl, pz) => {
     const c = Math.cos(a), s = Math.sin(a), dl = l - pl, dz = z - pz;
     return { l: pl + dl * c + dz * s, z: pz + dz * c - dl * s };
   };
   const body = (l, z) => {
-    let p = rot(l, z, phi, 0, R.rollCenterH);
+    let p = rot(l, z, phi, 0, ax0.rollCentre);
     if (tip) p = rot(p.l, p.z, tip * Math.sign(pivotL), pivotL, 0);
     return toScreen(p.l, p.z);
   };
@@ -203,8 +217,8 @@ export function drawRear(canvas, sim, pal, tip) {
     return toScreen(p.l, p.z);
   };
   // wheels (duals); a lifted side is raised by the model's wheel gap, drawn at the lean scale
-  const gapT = Math.max(sim.aux.gap[3], sim.aux.gap[4]) * LEAN_DRAW_X;
-  const lightSide = sim.aux.ltr[3] + sim.aux.ltr[4] >= 0 ? -1 : 1;
+  const gapT = Math.max(...axI.map((i) => sim.aux.gap[i])) * LEAN_DRAW_X;
+  const lightSide = ltrR >= 0 ? -1 : 1;
   for (const side of [1, -1]) {
     const up = side === lightSide ? Math.min(1.2, gapT) : 0;
     const pts = [[side * (half + 0.3), up], [side * (half - 0.3), up], [side * (half - 0.3), 1.0 + up], [side * (half + 0.3), 1.0 + up]].map(([l, z]) => wheelPt(l, z));
@@ -228,7 +242,7 @@ export function drawRear(canvas, sim, pal, tip) {
   ctx.fillStyle = pal.ink; ctx.fillText('CG', cg.x + 8, cg.y);
 
   // tire load bars
-  const ltr = Math.max(-1, Math.min(1, sim.aux.ltrTrailer));
+  const ltr = Math.max(-1, Math.min(1, ltrR));
   const loads = [{ side: 1, v: (1 + ltr) / 2 }, { side: -1, v: (1 - ltr) / 2 }];
   for (const L of loads) {
     const p = toScreen(L.side * half, 0);
@@ -240,7 +254,7 @@ export function drawRear(canvas, sim, pal, tip) {
     void bh;
   }
   // wind force arrow from upwind side
-  const F = sim.aux.sideForce2;
+  const F = sim.aux.sideForce[bR];
   if (Math.abs(F) > 50) {
     const dir = Math.sign(F);            // +: pushes toward screen-left
     const len = Math.min(w * 0.3, 20 + Math.abs(F) / 1000 * 2.5);

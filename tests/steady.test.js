@@ -29,9 +29,11 @@ test('steady solution matches a long simulation within 10%', () => {
   assert.ok(rel(r.rollTrailerDeg, sim.metrics.rollDeg) < 0.1, `${r.rollTrailerDeg} vs ${sim.metrics.rollDeg}`);
 });
 
-test('critical crosswind: empty van at 60 mph between 45 and 70 mph; heavier is higher', () => {
+// First wheel lift (not rollover) in steady wind. Met Office overturning thresholds for
+// an unladen HGV are ≈51 mph gusts; lift comes before overturning.
+test('critical crosswind: empty van at 60 mph lifts a wheel at 38–55 mph; heavier is higher', () => {
   const empty = criticalWind({ ...base, cargoLb: 0 });
-  assert.ok(empty.mph > 45 && empty.mph < 70, `${empty.mph}`);
+  assert.ok(empty.mph > 38 && empty.mph < 55, `${empty.mph}`);
   assert.match(empty.limit, /lift/);
   assert.ok(criticalWind({ ...base, cargoLb: 30000 }).mph > empty.mph);
 });

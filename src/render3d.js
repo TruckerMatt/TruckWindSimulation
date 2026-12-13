@@ -11,6 +11,7 @@ const LANE_W = 2 * LANE_HALF;
 const WHEEL_R = 0.52, WHEEL_W = 0.28;
 export const FORCE_SCALE = 2000;          // N per metre of arrow
 const ARROW_MAX = 18;                     // m
+const MAX_UNITS = 6, MAX_AXLES = 8;
 const N_STREAKS = 150;
 
 // CSS colour (any syntax the browser understands) → THREE.Color
@@ -162,12 +163,13 @@ export class ChaseView {
     const g = this.overlay = new THREE.Group();
     this.scene.add(g);
     const arrow = (c) => { const a = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, c, 0.9, 0.55); g.add(a); return a; };
-    this.aeroArrows = [arrow(0xff6a13), arrow(0xff6a13)];
-    this.tireArrows = [0, 1, 2, 3, 4].map(() => arrow(0x2f9e5b));
+    // sized for the largest rig (triples: 6 units, 8 axles, 5 couplings); extras stay hidden
+    this.aeroArrows = Array.from({ length: MAX_UNITS }, () => arrow(0xff6a13));
+    this.tireArrows = Array.from({ length: MAX_AXLES }, () => arrow(0x2f9e5b));
     this.driveArrows = [1, 2].map(() => arrow(0x3d8bfd));
-    this.hitchArrow = arrow(0xa25cf6);
+    this.hitchArrows = Array.from({ length: MAX_UNITS - 1 }, () => arrow(0xa25cf6));
     this.gripBg = []; this.gripArc = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < MAX_AXLES; i++) {
       const bg = new THREE.Mesh(new THREE.RingGeometry(1.75, 1.95, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false }));
       const arc = new THREE.Mesh(new THREE.RingGeometry(1.7, 2.0, 48, 1, 0, Math.PI * 2), new THREE.MeshBasicMaterial({ color: 0x2f9e5b, depthWrite: false }));
       bg.rotation.x = arc.rotation.x = -Math.PI / 2;
@@ -177,12 +179,12 @@ export class ChaseView {
 
   // Build the rig meshes for this vehicle. Called on every restart.
   reset(sim, pal, inputs) {
-    if (this.rig) { this.scene.remove(this.rig.root1, this.rig.root2); this.rig.dispose.forEach((d) => d.dispose()); }
+    if (this.rig) { this.scene.remove(...this.rig.b.map((x) => x.root)); this.rig.dispose.forEach((d) => d.dispose()); }
     this.inputs = inputs;
     this.streakP = [];
     this.ox = null;
     this._theme(pal, inputs);
-    const veh = sim.veh, T = veh.tractor, R = veh.trailer, disp = [];
+    const veh = sim.veh, T = veh.tractor, disp = [];
     const box = (parent, x0, x1, y0, y1, w, mat, z = 0) => {
       const geo = new THREE.BoxGeometry(x1 - x0, y1 - y0, w); disp.push(geo);
       const m = new THREE.Mesh(geo, mat);
@@ -197,7 +199,12 @@ export class ChaseView {
       this.scene.add(root);
       return { root, tip, off, roll, sprung, uns };
     };
-    const b1 = body(sim.pre.hr[0]), b2 = body(sim.pre.hr[1]);
+    const bs = veh.units.map((u, i) => body(sim.pre.hr[i]));
+    const b1 = bs[0];
+    // pull the camera back for long combinations
+    const ol = sim.outlines();
+    const rigLen = Math.max(...ol.flat().map((p) => p.x)) - Math.min(...ol.flat().map((p) => p.x));
+    this.distScale = Math.max(1, rigLen / 24);
     const M = this.mats;
     const cab = this._mat('cab', col(pal.cab), { roughness: 0.45, metalness: 0.3 });
     const glass = this._mat('glass', new THREE.Color(0x10161d), { roughness: 0.15, metalness: 0.5 });
@@ -222,8 +229,18 @@ export class ChaseView {
     const fw = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.12, 24), dark); disp.push(fw.geometry);
     fw.position.set(-T.hitch, veh.fifthWheel.height - 0.06, 0); s1.add(fw);
 
-    // ---- trailer (local x forward from CG)
-    const F = R.hitch + R.kingpinFromFront, B = F - R.length, s2 = b2.sprung;
+    // ---- trailers (local x forward from CG) and dollies
+    veh.units.forEach((R, bi) => {
+    if (R.kind === 'dolly') {
+      const sd = bs[bi].sprung;
+      box(sd, -0.6, 0.6, 0.75, 0.95, 1.9, dark);                                         // frame
+      box(sd, 0.4, R.frontX, 0.62, 0.74, 0.12, dark).rotation.z = 0;                    // drawbar
+      const dfw = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 0.1, 24), dark); disp.push(dfw.geometry);
+      dfw.position.set(R.fwX, R.fwHeight - 0.05, 0); sd.add(dfw);
+      return;
+    }
+    if (R.kind !== 'trailer') return;
+    const F = R.hitch + R.kingpinFromFront, B = F - R.length, s2 = bs[bi].sprung;
     if (R.type === 'tanker') {
       const rad = (R.topH - R.floorH) / 2;
       const tank = new THREE.Mesh(new THREE.CapsuleGeometry(rad, R.length - 2 * rad, 8, 24), this._mat('tank', new THREE.Color(0xd5d8db), { roughness: 0.25, metalness: 0.85 }));
@@ -244,6 +261,8 @@ export class ChaseView {
     }
     box(s2, B - 0.03, B + 0.02, R.floorH - 0.15, R.floorH + 0.1, R.width - 0.2, red);    // tail lights bar
     box(s2, F - 4.2, F - 3.9, 0.25, R.floorH, R.width - 0.6, dark);                      // landing gear
+    if (bi < veh.units.length - 1) box(s2, R.rearHitchX - 0.1, B, 0.82, 0.98, 0.3, dark);  // pintle hook
+    });
 
     // ---- wheels: per axle, left/right groups so upwind wheels can lift
     const tireGeo = new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, WHEEL_W, 20); disp.push(tireGeo);
@@ -252,7 +271,7 @@ export class ChaseView {
     const hubMat = this._mat('hub', new THREE.Color(0xb0b4b8), { metalness: 0.8, roughness: 0.3 });
     const hubGeo = new THREE.CylinderGeometry(0.28, 0.28, WHEEL_W + 0.02, 12); disp.push(hubGeo); hubGeo.rotateX(Math.PI / 2);
     const axles = veh.axles.map((a, i) => {
-      const parent = a.body === 0 ? b1.uns : b2.uns;
+      const parent = bs[a.body].uns;
       const ax = new THREE.Group(); ax.position.set(a.x, 0, 0); parent.add(ax);
       const sides = [1, -1].map((sy) => {
         const sg = new THREE.Group(); ax.add(sg);
@@ -268,7 +287,7 @@ export class ChaseView {
       void axleBar; void i;
       return { sides, group: ax };
     });
-    this.rig = { root1: b1.root, root2: b2.root, b: [b1, b2], axles, dispose: disp };
+    this.rig = { b: bs, axles, dispose: disp };
   }
 
   _theme(pal, inputs) {
@@ -295,8 +314,10 @@ export class ChaseView {
 
   draw(sim, pal, tip, dtReal, inputs) {
     if (!this.rig) return;
-    const s = sim.s, veh = sim.veh, aux = sim.aux;
-    const tgtX = (s[0] + s[3]) / 2, tgtY = (s[1] + s[4]) / 2;
+    const veh = sim.veh, aux = sim.aux;
+    const poses = veh.units.map((_, b) => { const p = sim.pose(b); return [p.x, p.y, p.psi, p.phi]; });
+    const lastP = poses[poses.length - 1];
+    const tgtX = (poses[0][0] + lastP[0]) / 2, tgtY = (poses[0][1] + lastP[1]) / 2;
     if (this.ox == null) { this.ox = tgtX; this.camY = tgtY; }
     this.ox = tgtX;
     this.camY += (tgtY - this.camY) * Math.min(1, dtReal * 3);
@@ -368,13 +389,13 @@ export class ChaseView {
     this.streakLines.geometry.attributes.position.needsUpdate = true;
 
     // ---- rig pose
-    const ltrSign = (aux.ltr[3] + aux.ltr[4]) >= 0 ? 1 : -1;   // + : load moved to the left (+y)
-    const poses = [[s[0], s[1], s[2], s[12]], [s[3], s[4], s[5], s[14]]];
     this.rig.b.forEach((b, i) => {
       const [x, y, psi, phi] = poses[i];
       b.root.position.copy(P(x, y));
       b.root.rotation.y = psi;
-      const half = (i === 0 ? veh.axles[1].track : veh.axles[3].track) / 2 + 0.3;
+      const own = sim.pre.axesOf[sim.pre.rollOf[i]];
+      const ltrSign = own.reduce((acc, j) => acc + aux.ltr[j], 0) >= 0 ? 1 : -1;   // + : load moved left (+y)
+      const half = Math.max(...own.map((j) => veh.axles[j].track)) / 2 + 0.3;
       const zp = -ltrSign * half;
       b.tip.position.z = zp; b.off.position.z = -zp;
       b.tip.rotation.x = -ltrSign * tip;
@@ -387,7 +408,7 @@ export class ChaseView {
       const thLift = aux.Fz[i] * a.track / (2 * a.tireRoll);
       ax.group.rotation.x = -th;
       ax.group.position.y = aux.lifted[i] ? (a.track / 2) * Math.max(0, Math.abs(aux.theta[i]) - thLift) * this.leanX : 0;
-      if (i === 0) ax.sides.forEach((sd) => { sd.steerG.rotation.y = sim.delta; });
+      if (a.kind === 'steer') ax.sides.forEach((sd) => { sd.steerG.rotation.y = sim.delta; });
     });
 
     // ---- force overlay
@@ -406,14 +427,17 @@ export class ChaseView {
         const [x, y, psi] = poses[b], c = Math.cos(psi), sn = Math.sin(psi);
         return { x: x + c * lx - sn * ly, y: y + sn * lx + c * ly, c, s: sn };
       };
-      const bodiesH = [veh.tractor.cpHeight, veh.trailer.cpHeight];
-      [aux.sideForce1, aux.sideForce2].forEach((Fy, b) => {
+      this.aeroArrows.forEach((arw, b) => {
+        const u = veh.units[b];
+        if (!u || !u.cpHeight) { arw.visible = false; return; }
         const w = world(b, aux.xcp[b]);
-        setArrow(this.aeroArrows[b], P(w.x, w.y, bodiesH[b]), { x: -w.s, y: w.c }, Fy);
-        this.aeroArrows[b].setColor(col(pal.accent));
+        setArrow(arw, P(w.x, w.y, u.cpHeight), { x: -w.s, y: w.c }, aux.sideForce[b]);
+        arw.setColor(col(pal.accent));
       });
+      this.tireArrows.forEach((arw, i) => { if (i >= veh.axles.length) arw.visible = false; });
+      this.gripArc.forEach((r, i) => { r.visible = this.gripBg[i].visible = i < veh.axles.length; });
       veh.axles.forEach((a, i) => {
-        const w = world(a.body, a.x), ang = poses[a.body][2] + (i === 0 ? sim.delta : 0);
+        const w = world(a.body, a.x), ang = poses[a.body][2] + (a.kind === 'steer' ? sim.delta : 0);
         const use = aux.use[i], c = col(use >= 0.95 ? pal.danger : use >= 0.7 ? pal.caution : pal.safe);
         setArrow(this.tireArrows[i], P(w.x, w.y, 0.12), { x: -Math.sin(ang), y: Math.cos(ang) }, aux.Fy[i]);
         this.tireArrows[i].setColor(c);
@@ -428,15 +452,20 @@ export class ChaseView {
         const a = veh.axles[ai], w = world(0, a.x);
         setArrow(this.driveArrows[k2], P(w.x, w.y, WHEEL_R), { x: w.c, y: w.s }, aux.FxTire?.[ai] ?? 0);
       });
-      const h = world(0, -veh.tractor.hitch);
-      const hf = aux.hitchForce, hm = Math.hypot(hf.x, hf.y);
-      setArrow(this.hitchArrow, P(h.x, h.y, veh.fifthWheel.height + 0.3), { x: hf.x / (hm || 1), y: hf.y / (hm || 1) }, hm);
+      // force each coupling passes forward to the unit ahead
+      this.hitchArrows.forEach((arw, j) => {
+        const c = veh.couplings[j];
+        if (!c) { arw.visible = false; return; }
+        const h = world(c.lead, c.xLead);
+        const hf = aux.couplingForce[j], hm = Math.hypot(hf.x, hf.y);
+        setArrow(arw, P(h.x, h.y, c.height + 0.3), { x: hf.x / (hm || 1), y: hf.y / (hm || 1) }, hm);
+      });
     }
 
     // ---- camera: orbit around the rig, following along the road
     const v = this.view;
     this.target.copy(P(tgtX, this.camY, 1.6));
-    const cp = new THREE.Vector3(Math.cos(v.el) * Math.cos(v.az), Math.sin(v.el), Math.cos(v.el) * Math.sin(v.az)).multiplyScalar(v.dist);
+    const cp = new THREE.Vector3(Math.cos(v.el) * Math.cos(v.az), Math.sin(v.el), Math.cos(v.el) * Math.sin(v.az)).multiplyScalar(v.dist * (this.distScale ?? 1));
     this.camera.position.copy(this.target).add(cp);
     this.camera.lookAt(this.target);
     this.sun.target.position.copy(this.target);

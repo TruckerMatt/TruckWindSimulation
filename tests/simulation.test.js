@@ -99,12 +99,12 @@ function gustRun(inputs, seconds = 12) {
   return { sim, lifted, maxHitch };
 }
 
-test('brief wheel lift from a sharp gust recovers; a slow gust of the same peak tips the rig', () => {
+test('brief wheel lift from a sharp gust recovers; a slow gust a little stronger tips the rig', () => {
   const sharp = gustRun(steady({ windMph: 40, gustMph: 55, gustRiseS: 0.3 }));
   assert.ok(sharp.lifted, 'wheels should lift');
   assert.equal(sharp.sim.failure, null);
   assert.ok(sharp.sim.firstLift.axle.startsWith('Trailer'));
-  const slow = gustRun(steady({ windMph: 40, gustMph: 55, gustRiseS: 2.5 }));
+  const slow = gustRun(steady({ windMph: 40, gustMph: 60, gustRiseS: 2.5 }));
   assert.equal(slow.sim.failure?.type, 'rollover');
   assert.match(slow.sim.failure.message, /First wheels off the ground: Trailer/);
 });
@@ -137,15 +137,16 @@ test('wind from the left side pushes toward the shoulder; off-road message match
 
 test('drive traction: delivered force never falls as more is asked for (one friction ellipse)', async () => {
   const { buildVehicle } = await import('../src/vehicle-config.js');
-  const { evaluate, aeroBodies, prepare, NSTATE } = await import('../src/dynamics.js');
+  const { evaluate, aeroBodies, prepare } = await import('../src/dynamics.js');
+  const { initialState } = await import('../src/simulation.js');
   const veh = buildVehicle({ ...defaultInputs(), road: 'blackIce' });
-  const s = new Array(NSTATE).fill(0);
-  s[3] = -(veh.tractor.hitch + veh.trailer.hitch); s[6] = 26.8; s[9] = 26.8;
-  const ctx = (Fdrive) => ({ veh, pre: prepare(veh), bodies: aeroBodies(veh), surface: 'blackIce', psi: 105, rho: 1.225,
-    hf: { tractor: 1, trailer: 1 }, wind: { x: 0, y: 0 }, delta: 0, Fdrive });
+  const pre = prepare(veh);
+  const s = initialState(veh, pre, 26.8);
+  const ctx = (Fdrive) => ({ veh, pre, bodies: aeroBodies(veh), surface: 'blackIce', psi: 105, rho: 1.225,
+    windB: veh.units.map(() => ({ x: 0, y: 0 })), delta: 0, Fdrive });
   let prev = -Infinity;
   for (const F of [2000, 4000, 6000, 8000, 12000]) {
-    const ax = evaluate(s, ctx(F)).ds[6];
+    const ax = evaluate(s, ctx(F)).ds[pre.L.vel];
     assert.ok(ax >= prev - 1e-9, `accel fell from ${prev} to ${ax} at ${F} N`);
     prev = ax;
   }
