@@ -27,7 +27,7 @@
 ---
 
 ### Task 1: Units, presets, vehicle configuration
-**Files:** Create `src/units.js`, `src/vehicle-config.js`, `tests/vehicle-config.test.js`, `package.json` (`"type":"module"`, `"test":"node --test tests/"`).
+**Files:** Create `src/units.js`, `src/vehicle-config.js`, `tests/vehicle-config.test.js`, `package.json` (`"type":"module"`, `"test":"node --test tests/*.test.js"`).
 **Produces:** `buildVehicle(inputs) -> Vehicle` with tractor/trailer masses, yaw/roll inertias, axle positions, static axle loads `{steer, drive, trailer}` (N), side areas, CP heights, CG heights, track widths; `TRAILER_TYPES` (dryvan, reefer, flatbed, tanker); `ROAD_MU`.
 - [ ] Tests: axle loads sum to total weight; empty van trailer CG height < loaded high-CG; flatbed with 0 cargo has side area < 15 m²; cargo clamped so gross ≤ 36,300 kg.
 - [ ] Implement, run `npm test`, commit.
