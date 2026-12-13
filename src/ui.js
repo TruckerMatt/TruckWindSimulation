@@ -100,6 +100,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
         out[c.id] = Math.min(hi, Math.max(lo, v));
       }
     }
+    if (out.gustMph < out.windMph) out.gustMph = out.windMph;
     return out;
   }
   function loadInputs() {
@@ -167,7 +168,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       ${row('Trailer tandem', sc.trailerLb, LIMITS_LB.trailer, sc.over.trailer)}
       ${row('Gross', sc.grossLb, LIMITS_LB.gross, sc.over.gross)}</tbody></table>
       <p class="hint">Static rollover threshold ${srt.g.toFixed(2)} g (${srt.name.toLowerCase()} lifts first).
-      ${Object.values(sc.over).some(Boolean) ? '<b class="warnt">Over a legal limit: slide the tandem or move the load.</b>' : ''}</p>`;
+      ${Object.values(sc.over).some(Boolean) ? '<b class="warnt">Over a limit: slide the tandem or move the load. (12,000 lb steer is the usual tire and axle rating; the federal limits are 34,000 per tandem and 80,000 gross.)</b>' : ''}</p>`;
   }
 
   function onInput(c) {
@@ -379,7 +380,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     { h: 'Side force and lift', tex: String.raw`F_y = \tfrac12\rho V_a^2 A_s\, C_S(\beta),\quad C_S = \sin\beta\,(1+0.4\sin2\beta),\quad L = \tfrac12\rho V_a^2 A_p\,0.3\sin^2\beta`,
       p: 'Wind-tunnel shape for high-sided lorries (Baker; Coleman & Baker). The push acts 35–50% back from the leading end, at the height of the box’s area centre.', live: 'force' },
     { h: 'Tire friction and hydroplaning', tex: String.raw`\mu = \mu_0\,(1 - g\,\Delta V)\left(\frac{F_z}{F_{rated}}\right)^{-0.12},\qquad V_p = 7.95\sqrt{\frac{1.4\,p}{\mathrm{FAR}}}`,
-      p: 'Grip falls with speed on wet roads and rises slightly on lightly loaded tires. Horne’s hydroplaning speed uses tire pressure and footprint aspect ratio; grip fades as (V/V_p)⁴ beyond it.', live: 'mu' },
+      p: 'Grip falls with speed on wet roads and rises slightly on lightly loaded tires. Horne’s hydroplaning speed uses tire pressure and footprint aspect ratio. On water or slush, grip is scaled by 1 − (V/V_p)⁴: a little at moderate speed, nearly all of it near V_p.', live: 'mu' },
     { h: 'Brush tire (Fiala) with slide-down and lag', tex: String.raw`F_y = C_\alpha\tan\alpha - \frac{C_\alpha^2\tan\alpha|\tan\alpha|}{3\mu F_z} + \frac{C_\alpha^3\tan^3\alpha}{27\mu^2F_z^2},\qquad \dot\alpha = \frac{u}{\sigma}(\alpha_{kin}-\alpha)`,
       p: 'Cornering stiffness grows with load and saturates at μF_z; past that the force decays toward sliding friction. The slip angle lags its kinematic value over a 0.75 m relaxation length.', live: 'tire' },
     { h: 'Roll: tractor and trailer, coupled at the fifth wheel', tex: String.raw`I_{x,i}\ddot\phi_i = m_{s,i} g h'_i\sin\phi_i - m_{s,i} a_y h'_i + F^{aero}_{y,i}(h_{cp}-h_r) - \sum_k (K_k\phi_i + C_k\dot\phi_i) \pm M_{5w}`,
@@ -421,7 +422,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     set('srt', `${srt.g.toFixed(2)} g, ${srt.name.toLowerCase()} first`);
     set('rim', `M<sub>kp</sub> = ${Math.round(Math.abs(aux.kingpinTorque))} N·m → ${Math.abs(m.rimForceLb).toFixed(1)} lb at the rim`);
     if (steady && crit) {
-      const lim = Number.isFinite(crit.mph) ? `Steady crosswind limit at ${inputs.speedMph} mph: <b>${crit.mph.toFixed(0)} mph</b> (${crit.limit}).` : 'No steady limit below 120 mph.';
+      const lim = crit.mph === 0 ? `At ${inputs.speedMph} mph on this surface: ${crit.limit}.` : Number.isFinite(crit.mph) ? `Steady crosswind limit at ${inputs.speedMph} mph: <b>${crit.mph.toFixed(0)} mph</b> (${crit.limit}).` : 'No steady limit below 120 mph.';
       set('steady', steady.solved
         ? `hold ${Math.abs(steady.handWheelDeg).toFixed(1)}° ${lr(steady.handWheelDeg)} on the wheel (${Math.abs(steady.roadWheelDeg).toFixed(2)}° at the road wheels); tires ${Math.abs(steady.wheelsToRoadDeg).toFixed(2)}° into the wind; trailer crab ${Math.abs(steady.crabTrailerDeg).toFixed(2)}°. ${lim}`
         : `no steady balance: this wind alone is more than the rig can hold. ${lim}`);

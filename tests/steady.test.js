@@ -41,3 +41,9 @@ test('on ice the limit is grip, not lift', () => {
   assert.match(r.limit, /grip/);
   assert.ok(r.mph < 30);
 });
+
+test('wet ice at 60 mph: reports that the rig cannot hold speed, not a 0 mph wind limit', () => {
+  const r = criticalWind({ ...base, road: 'wetIce', cargoLb: 0 });
+  assert.equal(r.mph, 0);
+  assert.match(r.limit, /cannot hold this speed/);
+});

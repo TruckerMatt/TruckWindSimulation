@@ -134,3 +134,26 @@ test('wind from the left side pushes toward the shoulder; off-road message match
   assert.ok(r.failure, 'expected a failure');
   if (r.failure.type === 'off-road') assert.match(r.failure.message, /off the road/);
 });
+
+test('drive traction: delivered force never falls as more is asked for (one friction ellipse)', async () => {
+  const { buildVehicle } = await import('../src/vehicle-config.js');
+  const { evaluate, aeroBodies, prepare, NSTATE } = await import('../src/dynamics.js');
+  const veh = buildVehicle({ ...defaultInputs(), road: 'blackIce' });
+  const s = new Array(NSTATE).fill(0);
+  s[3] = -(veh.tractor.hitch + veh.trailer.hitch); s[6] = 26.8; s[9] = 26.8;
+  const ctx = (Fdrive) => ({ veh, pre: prepare(veh), bodies: aeroBodies(veh), surface: 'blackIce', psi: 105, rho: 1.225,
+    hf: { tractor: 1, trailer: 1 }, wind: { x: 0, y: 0 }, delta: 0, Fdrive });
+  let prev = -Infinity;
+  for (const F of [2000, 4000, 6000, 8000, 12000]) {
+    const ax = evaluate(s, ctx(F)).ds[6];
+    assert.ok(ax >= prev - 1e-9, `accel fell from ${prev} to ${ax} at ${F} N`);
+    prev = ax;
+  }
+});
+
+test('black ice, loaded van: drive tires let go first and it is called a jackknife', () => {
+  const sim = new Simulation({ ...defaultInputs(), road: 'blackIce', cargoLb: 40000, windMph: 25, gustMph: 37 }, 1);
+  while (sim.elapsed < 60 && !sim.failure) sim.step();
+  assert.equal(sim.failure?.type, 'jackknife');
+  assert.match(sim.firstSlide.axle, /Drive/);
+});

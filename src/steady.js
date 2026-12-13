@@ -141,13 +141,17 @@ export function criticalWind(inputs, maxMph = 120) {
     const W = mphToMs(mph), x = solveFrom(S, W);
     return x ? summarise(S, x, W).ok : false;
   };
+  if (!holds(0)) {
+    const x0 = solveFrom(S, 0);
+    return { mph: 0, windMs: 0, limit: x0 ? 'grip at this speed even in calm air' : 'cannot hold this speed: not enough traction' };
+  }
   if (holds(maxMph)) return { mph: Infinity };
   let lo = 0, hi = maxMph;
   while (hi - lo > 0.5) {
     const mid = (lo + hi) / 2;
     if (holds(mid)) lo = mid; else hi = mid;
   }
-  const W = mphToMs(hi), x = solveFrom(S, mphToMs(lo));
+  const x = solveFrom(S, mphToMs(lo));
   const lim = x ? summarise(S, x, mphToMs(lo)) : null;
   const A = S.veh.axles;
   let limit = 'grip';
@@ -155,5 +159,5 @@ export function criticalWind(inputs, maxMph = 120) {
     const iL = lim.ltr.indexOf(Math.max(...lim.ltr)), iU = lim.use.indexOf(lim.maxUse);
     limit = lim.maxLtr >= lim.maxUse ? `lift: ${A[iL].name}` : `grip: ${A[iU].name}`;
   }
-  return { mph: (lo + hi) / 2, limit, windMs: W };
+  return { mph: (lo + hi) / 2, limit, windMs: mphToMs((lo + hi) / 2) };
 }

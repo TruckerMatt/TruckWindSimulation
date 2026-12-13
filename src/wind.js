@@ -44,7 +44,7 @@ export class WindField {
   }
 
   triggerGust(t, scale = 1, rise = this.rise) {
-    this.gusts.push({ t0: t, dur: 1.6 * rise, amp: this.gustExcess * scale });
+    this.gusts.push({ t0: t, dur: 2 * rise, amp: this.gustExcess * scale });
   }
 
   _gustAt(t) {
@@ -73,7 +73,7 @@ export class WindField {
     this.u = a * this.u + b * this.sigmaU * this.rng.normal() * on;
     this.v = a * this.v + b * this.sigmaV * this.rng.normal() * on;
     while (this.tNext <= t) {
-      // Most gusts reach 60-100% of the reported peak; rise 0.6-1.6x the setting
+      // Most gusts reach 60-100% of the reported peak; natural gusts vary: rise 0.6-1.6x the setting
       // (3-8 s long at the default 2.5 s rise).
       this.gusts.push({ t0: this.tNext, dur: 2 * this.rise * this.rng.range(0.6, 1.6),
         amp: this.gustExcess * this.rng.range(0.6, 1.0) });

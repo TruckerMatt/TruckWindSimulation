@@ -80,12 +80,13 @@ test('no random gusts or turbulence before gustStart', () => {
   for (let t = 15; t < 30; t += 0.05) close(wf.sample(t).speed, mphToMs(40), 1e-6);
 });
 
-test('gust rise time sets gust length: peak arrives after the rise time', () => {
+test('gust rise time: a triggered gust peaks exactly one rise time after it starts', () => {
   const f = new WindField({ windMph: 20, gustMph: 40, gustsPerMin: 0, gustRiseS: 0.5 }, makeRng(1), 25);
   f.triggerGust(30);
-  // 1-cosine of length 1.6×rise peaks at 0.8×rise and is gone by 1.6×rise.
-  close(f.sample(30 + 0.4).gust, mphToMs(20), 0.6);
-  assert.ok(f.sample(30 + 0.85).gust < 0.05);
+  // 1-cosine of length 2×rise peaks at 1×rise and is gone by 2×rise.
+  close(f.sample(30 + 0.5).gust, mphToMs(20), 0.6);
+  assert.ok(f.sample(30 + 0.25).gust < 0.6 * mphToMs(20));
+  assert.ok(f.sample(30 + 1.05).gust < 0.05);
 });
 
 test('centre of pressure mirrors to the rear half for rear-quarter wind', () => {

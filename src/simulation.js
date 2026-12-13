@@ -39,6 +39,7 @@ export class Simulation {
     this.delta = 0;
     this.Fdrive = 0;
     this.firstLift = null;
+    this.firstSlide = null;
     this.failure = null;
     this.laneTime = 0;
     this.laneDeparted = false;
@@ -59,6 +60,7 @@ export class Simulation {
     this.peaks = { ltrTrailer: 0, ltrDrive: 0, ltrSteer: 0, tireUse: 0, laneExcess: -Infinity,
       handWheelDeg: 0, rimForceLb: 0, ltrAxle: [0, 0, 0, 0, 0] };
     this.firstLift = null;
+    this.firstSlide = null;
     this.laneTime = 0;
     this.laneDeparted = false;
   }
@@ -166,6 +168,7 @@ export class Simulation {
       ltrAxle: aux.ltr.map(Math.abs),
       useAxle: aux.use,
       liftedAxle: aux.lifted,
+      slidingAxle: aux.sliding,
       hydroplaning: aux.hydroplaning,
       apparentYawDeg: aux.beta2 / DEG,
       apparentSpeed: aux.apparent2,
@@ -185,6 +188,10 @@ export class Simulation {
       p.handWheelDeg = Math.max(p.handWheelDeg, Math.abs(m.handWheelDeg));
       p.rimForceLb = Math.max(p.rimForceLb, Math.abs(m.rimForceLb));
       for (let i = 0; i < 5; i++) p.ltrAxle[i] = Math.max(p.ltrAxle[i], m.ltrAxle[i]);
+      if (!this.firstSlide) {
+        const i = m.slidingAxle.indexOf(true);
+        if (i >= 0) this.firstSlide = { axle: this.veh.axles[i].name, kind: this.veh.axles[i].kind, t: m.t };
+      }
       if (!this.firstLift) {
         const i = m.liftedAxle.indexOf(true);
         if (i >= 0) this.firstLift = { axle: this.veh.axles[i].name, t: m.t };
@@ -205,7 +212,10 @@ export class Simulation {
       const first = this.firstLift ? ` First wheels off the ground: ${this.firstLift.axle}.` : '';
       fail('rollover', `Rollover: the ${which} tipped past the point of no return.${first}`);
     } else if (Math.abs(m.articulationDeg) > JACKKNIFE_DEG) {
-      if (m.useDrive > 0.95 && m.useDrive >= m.useTrailer) {
+      // Which tires let go first decides the mode: drive tires sliding lets the tractor
+      // spin into the trailer (jackknife); trailer tires sliding swings the trailer out.
+      const kind = this.firstSlide?.kind ?? (m.slidingAxle.slice(1, 3).some(Boolean) ? 'drive' : 'trailer');
+      if (kind === 'drive') {
         fail('jackknife', 'Jackknife: tractor drive tires lost grip and the tractor swung around.');
       } else {
         fail('trailer-swing', 'Trailer swing: trailer tires lost grip and the trailer slid out.');

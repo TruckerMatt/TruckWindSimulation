@@ -119,7 +119,7 @@ export function evaluate(s, ctx) {
   tires = tireForces(dM);
 
   function tireForces(moments) {
-    const Fy = [], use = [], cap = [], hyd = [], ltr = [], fzSide = [], mz = [];
+    const Fy = [], Fxt = [], use = [], cap = [], slid = [], hyd = [], ltr = [], fzSide = [], mz = [];
     for (let i = 0; i < 5; i++) {
       const a = AX[i];
       const mcap = Fz[i] * a.track / 2;
@@ -128,7 +128,7 @@ export function evaluate(s, ctx) {
       const lc = Math.max(-1, Math.min(1, l));
       const sides = [Fz[i] / 2 * (1 + lc), Fz[i] / 2 * (1 - lc)];   // left(+y), right
       const nSide = a.tires / 2;
-      let fy = 0, capAx = 0, mzAx = 0, hp = false;
+      let fy = 0, fxAx = 0, capAx = 0, peakAx = 0, mzAx = 0, hp = false, sliding = false;
       for (const fs of sides) {
         if (fs <= 1) continue;
         const ft = fs / nSide;
@@ -136,11 +136,16 @@ export function evaluate(s, ctx) {
         if (mu.hydroplaning) hp = true;
         const C = nSide * tireCornering(ft, a.tireRated);
         let peak = nSide * mu.peak * ft, slide = nSide * mu.slide * ft;
+        peakAx += peak;
         if (a.kind === 'drive') {
+          // traction share of this side, limited by its own grip; the rest of the
+          // friction ellipse is what is left for cornering
           const fx = Math.max(-0.95 * peak, Math.min(0.95 * peak, FxD * fs / Fz[i]));
+          fxAx += fx;
           const k = lateralCapacity(peak, fx) / peak;
           peak *= k; slide *= k;
         }
+        if (Math.abs(Math.tan(alpha[i])) >= 3 * peak / C) sliding = true;
         const f = fialaWithSlide(alpha[i], C, peak, slide);
         fy += f; capAx += peak;
         if (i === 0) {
@@ -148,10 +153,13 @@ export function evaluate(s, ctx) {
           mzAx += (tp + CASTER_TRAIL) * f;
         }
       }
-      Fy.push(fy); cap.push(capAx); use.push(capAx > 0 ? Math.abs(fy) / capAx : 1);
+      // grip used: combined (traction + cornering) force over full friction; a tire past
+      // its peak slip angle is sliding and counts as fully used
+      Fy.push(fy); Fxt.push(fxAx); cap.push(capAx); slid.push(sliding);
+      use.push(sliding || !(peakAx > 0) ? 1 : Math.min(1, Math.hypot(fy, fxAx) / peakAx));
       fzSide.push(sides); mz.push(mzAx); hyd.push(hp);
     }
-    return { Fy, use, cap, ltr, fzSide, mz, hyd };
+    return { Fy, Fx: Fxt, use, cap, sliding: slid, ltr, fzSide, mz, hyd };
   }
 
   // ---- body-frame forces and yaw moments
@@ -162,8 +170,7 @@ export function evaluate(s, ctx) {
     const rr = -ROLLING_RES * Fz[i] * Math.sign(u[b]);
     if (i === 0) { Fx[b] += -f * sd + rr; Fyb[b] += f * cd; Mz[b] += a.x * f * cd; }
     else {
-      const fx = a.kind === 'drive' ? Math.max(-0.95 * tires.cap[i], Math.min(0.95 * tires.cap[i] + 1, FxD)) : 0;
-      Fx[b] += rr + fx; Fyb[b] += f; Mz[b] += a.x * f;
+      Fx[b] += rr + tires.Fx[i]; Fyb[b] += f; Mz[b] += a.x * f;
     }
   }
   const F1 = rot(c1, s1, Fx[0], Fyb[0]), F2 = rot(c2, s2, Fx[1], Fyb[1]);
@@ -233,7 +240,7 @@ export function evaluate(s, ctx) {
     phid[0], phiAcc[0], phid[1], phiAcc[1], ...alphaDot];
   const aux = {
     u1: u[0], v1: v[0], u2: u[1], ay1b: ayb[0], ay2b: ayb[1],
-    Fz, Fy: tires.Fy, use: tires.use, cap: tires.cap, ltr, lifted, alpha, alphaKin,
+    Fz, Fy: tires.Fy, use: tires.use, sliding: tires.sliding, cap: tires.cap, ltr, lifted, alpha, alphaKin,
     hydroplaning: tires.hyd.some(Boolean), kingpinTorque, driverTorque, rimForce: driverTorque / RIM_RADIUS,
     sideForce1: A1.Fy, sideForce2: A2.Fy, beta2: ra2.beta, apparent2: ra2.speed, q2: A2.q,
     lift: A1.lift + A2.lift, hitchForce: { x: lx, y: ly }, Mfw, fwCap,
