@@ -4,10 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Truck crosswind simulator</title>
-<meta name="claude:search" content="Interactive physics simulator of a tractor-semitrailer driving in crosswind and gusts. Sliders set truck speed, wind, gusts, trailer type, cargo, road surface and driver reaction; a top-down highway view, rear view, gauges and strip charts show rollover, tire-slide and lane-drift margins. A speed-versus-wind risk map marks safe, caution and danger zones.">
+<meta name="claude:search" content="Interactive physics simulator of a tractor-semitrailer driving in crosswind and gusts. Sliders set truck speed, wind, gusts and gust rise time, trailer type, cargo weight and placement, tandem and fifth-wheel position, tire pressure, nine road surfaces, elevation, temperature and driver reaction. A top-down highway view, rear view, five-axle wheel-load readout, scale ticket, steering-wheel counter-steer gauge with rim pull, and strip charts show rollover, tire-slide and lane-drift margins. A speed-versus-wind risk map marks safe, caution and danger zones, and a math section shows the equations with live values, static rollover threshold and critical crosswind.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" crossorigin="anonymous">
+<script id="katexjs" defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js" crossorigin="anonymous"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -28,6 +30,7 @@
           <button id="bannerRestart" type="button">Restart</button>
         </div>
       </div>
+      <p class="note">Front-wheel steer drawn 4× actual.</p>
       <div class="transport">
         <button id="play" type="button">Pause</button>
         <button id="restart" type="button">Restart</button>
@@ -44,10 +47,26 @@
       <div class="pair">
         <div class="rear">
           <canvas id="rear" aria-label="Rear view of the trailer leaning in the wind"></canvas>
-          <p class="note">Looking from behind. Lean drawn 4× actual.</p>
+          <p class="note">Looking from behind. Lean drawn 3× actual.</p>
         </div>
         <div class="gauges" id="gauges"></div>
       </div>
+      <div class="steerpanel" aria-label="Counter-steer">
+        <canvas id="wheel" aria-label="Steering wheel at its current angle; the dashed mark is the steady hold angle"></canvas>
+        <div>
+          <h3>Counter-steer</h3>
+          <dl class="cs">
+            <div><dt>Steering wheel now</dt><dd id="cs-hand">–</dd></div>
+            <div><dt>Steady hold (dashed)</dt><dd id="cs-steady">–</dd></div>
+            <div><dt>Front tires vs road</dt><dd id="cs-tires">–</dd></div>
+            <div><dt>Pull at the rim</dt><dd id="cs-rim">–</dd></div>
+            <div><dt>Biggest correction</dt><dd id="cs-peak">–</dd></div>
+          </dl>
+          <p class="note">The trailer shoves the tractor’s tail downwind, so the cab already points upwind. The wheel can sit slightly left of centre while the tires still aim into the wind.</p>
+        </div>
+      </div>
+      <div class="axlehead"><h3>Wheel load on the upwind side, by axle</h3><span id="hydro" class="badge" hidden>Hydroplaning</span></div>
+      <div class="axles" id="axles"></div>
       <div class="readouts" id="readouts"></div>
       <canvas id="charts" aria-label="Last 30 seconds of tip-over, grip and lane position"></canvas>
     </section>
@@ -69,12 +88,20 @@
       <p>Each square is a short run of this rig, on this road, with this driver: steady wind, then one full gust. Gusts scale with the wind using your gust-to-wind ratio. Tap a square to drive it.</p>
       <ul class="key">
         <li><i class="k safe"></i>Safe: tip-over under 60%, grip under 70%, stays in lane</li>
-        <li><i class="k caution"></i>Caution: close to a limit or over a lane line</li>
+        <li><i class="k caution"></i>Caution: close to a limit. Letter says which: T tip-over over 60%, G grip over 70%, L over a lane line, W more than 15° of steering-wheel correction</li>
         <li><i class="k danger"></i>Danger: rollover, jackknife, trailer swing or blown off the road (letter says which)</li>
       </ul>
       <p id="mapStatus" class="note">Computing…</p>
     </div>
     <canvas id="map" aria-label="Risk map of truck speed against wind speed"></canvas>
+  </div>
+</section>
+
+<section class="band mathband" aria-label="The math">
+  <div class="wrap">
+    <h2>The math, with this run’s numbers</h2>
+    <p class="lede">These are the equations the simulation integrates 200 times a second. Each “Now” line updates from the run above.</p>
+    <div class="eqs" id="math"></div>
   </div>
 </section>
 

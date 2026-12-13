@@ -1,42 +1,70 @@
-// Page wiring: controls, animation loop, gauges, charts and risk map.
+// Page wiring: controls, animation loop, gauges, counter-steer, axles, scale ticket,
+// charts, risk map and the live math section.
 import { Simulation, LANE_HALF } from './simulation.js';
-import { createRiskMapJob } from './riskmap.js';
-import { defaultInputs, buildVehicle, TRAILER_TYPES, ROAD_MU, MAX_GROSS_KG, TRACTOR } from './vehicle-config.js';
-import { TopView, drawRear, drawCharts, drawMap, palette, levelColor } from './render.js';
-import { msToMph, kgToLb, mToFt, DEG } from './units.js';
+import { createRiskMapJob, WORKLOAD_DEG } from './riskmap.js';
+import { defaultInputs, buildVehicle, TRAILER_TYPES, TRACTOR, LIMITS_LB, staticRolloverThreshold } from './vehicle-config.js';
+import { SURFACES, surfaceKey, airDensity, tireFriction, hydroplaneSpeedMph } from './environment.js';
+import { steadyState, criticalWind } from './steady.js';
+import { STEER_RATIO, STEER_EFFICIENCY, POWER_ASSIST, RIM_RADIUS, CASTER_TRAIL } from './dynamics.js';
+import { TopView, drawRear, drawCharts, drawMap, drawWheel, palette, levelColor, STEER_DRAW_X, LEAN_DRAW_X } from './render.js';
+import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
 
 {
   const $ = (id) => document.getElementById(id);
-  const STORE = 'truckwind.inputs.v1';
+  const STORE = 'truckwind.inputs.v2', OLD_STORE = 'truckwind.inputs.v1';
+  const typeOf = (inp) => TRAILER_TYPES[inp.trailerType] ?? TRAILER_TYPES.dryvan;
+  const ft = (v, d = 1) => `${Number(v).toFixed(d)} ft`;
+  const lr = (deg) => (deg >= 0 ? 'left' : 'right');
 
   const CONTROLS = [
     { group: 'Truck', items: [
       { id: 'speedMph', label: 'Truck speed', min: 10, max: 80, step: 1, fmt: (v) => `${v} mph` },
       { id: 'trailerType', label: 'Trailer', options: Object.entries(TRAILER_TYPES).map(([k, t]) => [k, t.label]) },
       { id: 'cargoLb', label: 'Cargo weight', min: 0, max: 50000, step: 500, fmt: (v) => `${Number(v).toLocaleString()} lb`, hint: 'hint-cargo' },
-      { id: 'cargoCgFt', label: 'Cargo centre of gravity above floor', min: 0.5, max: 8, step: 0.25, fmt: (v) => `${v} ft` },
+      { id: 'cargoCgFt', label: 'Cargo centre of gravity above floor', min: 0.5, max: 8, step: 0.25, fmt: (v) => ft(v, 2), hint: 'hint-cg' },
+      { id: 'cargoPosFt', label: 'Cargo centre, from trailer nose', step: 0.5, fmt: (v) => ft(v),
+        range: (inp) => [4, Math.floor(mToFt(typeOf(inp).length) - 4)], dflt: (inp) => Math.round(mToFt(typeOf(inp).length)) / 2,
+        hint: 'Forward puts weight on the drive axles; rearward on the trailer tandem.' },
+      { id: 'tandemFt', label: 'Trailer tandem slide (kingpin to tandem centre)', step: 0.5, fmt: (v) => ft(v),
+        range: (inp) => typeOf(inp).tandemFt.slice(0, 2), dflt: (inp) => typeOf(inp).tandemFt[2],
+        hint: 'Sliding the tandem forward moves load off the drives and onto the trailer axles.' },
+      { id: 'fifthWheelIn', label: 'Fifth wheel ahead of drive-tandem centre', min: 0, max: 24, step: 1, fmt: (v) => `${v} in`,
+        hint: 'Forward shifts kingpin load from the drives to the steer axle.' },
+      { id: 'tirePsi', label: 'Tire pressure (cold)', min: 70, max: 125, step: 1, fmt: (v) => `${v} psi`,
+        hint: 'Lower pressure lengthens the footprint: earlier hydroplaning on standing water.' },
     ] },
     { group: 'Wind', items: [
       { id: 'windMph', label: 'Sustained wind', min: 0, max: 90, step: 1, fmt: (v) => `${v} mph`, hint: 'Measured at 33 ft, as weather reports give it.' },
       { id: 'gustMph', label: 'Gusts up to', min: 0, max: 110, step: 1, fmt: (v) => `${v} mph` },
       { id: 'windDirDeg', label: 'Wind from', min: 0, max: 180, step: 5, fmt: dirText },
       { id: 'gustsPerMin', label: 'Gusts per minute', min: 0, max: 12, step: 0.5, fmt: (v) => `${v}` },
+      { id: 'gustRiseS', label: 'Gust rise time', min: 0.3, max: 6, step: 0.1, fmt: (v) => `${Number(v).toFixed(1)} s`,
+        hint: 'Calm to peak. Sharp gusts can lift a wheel and let it drop back; slow ones finish the job.' },
       { id: 'turbulence', label: 'Turbulence', min: 0, max: 0.4, step: 0.01, fmt: (v) => `${Math.round(v * 100)}%`, hint: 'Constant buffeting, as a share of the wind speed.' },
     ] },
-    { group: 'Road and driver', items: [
-      { id: 'road', label: 'Road surface', options: Object.keys(ROAD_MU).map((k) => [k, `${k[0].toUpperCase()}${k.slice(1)} (grip ${ROAD_MU[k]})`]) },
+    { group: 'Road, air and driver', items: [
+      { id: 'road', label: 'Road surface', options: Object.entries(SURFACES).map(([k, s]) => [k, `${s.label} (grip ${s.mu})`]) },
       { id: 'exposure', label: 'Exposure', options: [['open', 'Open country'], ['trees', 'Trees and buildings'], ['bridge', 'Bridge, 50 ft up']] },
+      { id: 'altitudeFt', label: 'Elevation', min: 0, max: 11000, step: 100, fmt: (v) => `${Number(v).toLocaleString()} ft` },
+      { id: 'tempF', label: 'Air temperature', min: -20, max: 110, step: 1, fmt: (v) => `${v} °F`, hint: 'hint-air' },
       { id: 'reactionS', label: 'Driver reaction delay', min: 0.2, max: 1.5, step: 0.05, fmt: (v) => `${Number(v).toFixed(2)} s`, hint: 'Alert ≈ 0.4 s, tired or distracted ≈ 1 s.' },
     ] },
   ];
+  const ALL = CONTROLS.flatMap((g) => g.items);
+  const NULLABLE = new Set(['cargoPosFt', 'tandemFt']);
+  // The risk map uses its own speed/wind grid and no random gusts, so these don't change it.
+  const MAP_FREE = new Set(['speedMph', 'windMph', 'gustMph', 'gustsPerMin']);
 
   const PRESETS = [
-    { name: 'Empty van, high plains wind', v: { trailerType: 'dryvan', cargoLb: 0, speedMph: 65, windMph: 40, gustMph: 60, windDirDeg: 90, road: 'dry', exposure: 'open' } },
-    { name: 'Loaded van, gusty day', v: { trailerType: 'dryvan', cargoLb: 40000, cargoCgFt: 4, speedMph: 65, windMph: 35, gustMph: 55, windDirDeg: 80, road: 'dry', exposure: 'open' } },
-    { name: 'Black ice with a crosswind', v: { trailerType: 'dryvan', cargoLb: 40000, cargoCgFt: 4, speedMph: 55, windMph: 25, gustMph: 40, windDirDeg: 90, road: 'ice', exposure: 'open' } },
+    { name: 'Empty van, gusty day (near the edge)', v: { trailerType: 'dryvan', cargoLb: 0, speedMph: 65, windMph: 30, gustMph: 45, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open' } },
+    { name: 'Empty van, high plains wind', v: { trailerType: 'dryvan', cargoLb: 0, speedMph: 65, windMph: 40, gustMph: 60, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open' } },
+    { name: 'Loaded van, gusty day', v: { trailerType: 'dryvan', cargoLb: 40000, cargoCgFt: 4, speedMph: 65, windMph: 35, gustMph: 55, windDirDeg: 80, road: 'dryAsphalt', exposure: 'open' } },
+    { name: 'Black ice with a crosswind', v: { trailerType: 'dryvan', cargoLb: 40000, cargoCgFt: 4, speedMph: 55, windMph: 25, gustMph: 40, windDirDeg: 90, road: 'blackIce', exposure: 'open', tempF: 28 } },
     { name: 'Empty reefer on a high bridge', v: { trailerType: 'reefer', cargoLb: 0, speedMph: 60, windMph: 30, gustMph: 45, windDirDeg: 100, road: 'wet', exposure: 'bridge' } },
-    { name: 'Flatbed with a light load', v: { trailerType: 'flatbed', cargoLb: 10000, cargoCgFt: 2, speedMph: 65, windMph: 40, gustMph: 60, windDirDeg: 90, road: 'dry', exposure: 'open' } },
+    { name: 'Flatbed with a light load', v: { trailerType: 'flatbed', cargoLb: 10000, cargoCgFt: 2, speedMph: 65, windMph: 40, gustMph: 60, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open' } },
     { name: 'Half-full tanker, wet road', v: { trailerType: 'tanker', cargoLb: 25000, speedMph: 60, windMph: 35, gustMph: 55, windDirDeg: 90, road: 'wet', exposure: 'open' } },
+    { name: 'Standing water, soft tires', v: { trailerType: 'dryvan', cargoLb: 8000, speedMph: 70, windMph: 30, gustMph: 45, windDirDeg: 90, road: 'standingWater', tirePsi: 75, exposure: 'open' } },
+    { name: 'Mountain pass, thin cold air', v: { trailerType: 'dryvan', cargoLb: 0, speedMph: 55, windMph: 45, gustMph: 65, windDirDeg: 90, road: 'packedSnow', altitudeFt: 10000, tempF: 15, exposure: 'open' } },
   ];
 
   function dirText(v) {
@@ -48,73 +76,118 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
   }
 
   // ---------- state ----------
+  let initialPreset = null;
   let inputs = loadInputs();
   let sim = null, hist = [], running = true, timescale = 1, tip = 0, lastFrame = 0, acc = 0, histT = -1;
-  let job = null, mapGeom = null, pal = null;
+  let job = null, mapGeom = null, pal = null, steady = null, crit = null, lastMath = 0;
   const top = new TopView($('top'));
 
-  function loadInputs() {
-    const base = { ...defaultInputs(), ...PRESETS[0].v };
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
-      if (saved && typeof saved === 'object') {
-        for (const k of Object.keys(base)) if (k in saved) base[k] = saved[k];
+  // Stored values are checked against what the controls accept: unknown trailer types or
+  // surfaces, and non-numbers, fall back to defaults; numbers are clamped to slider range.
+  function sanitize(saved, base) {
+    const out = { ...base };
+    if (!saved || typeof saved !== 'object') return out;
+    for (const c of ALL) {
+      if (!(c.id in saved)) continue;
+      const v = saved[c.id];
+      if (c.options) {
+        const key = c.id === 'road' ? surfaceKey(v) : v;
+        if (c.options.some(([k]) => k === key)) out[c.id] = key;
+      } else if (v === null && NULLABLE.has(c.id)) {
+        out[c.id] = null;
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        const [lo, hi] = c.range ? c.range(out) : [c.min, c.max];
+        out[c.id] = Math.min(hi, Math.max(lo, v));
       }
-    } catch { /* storage unavailable */ }
-    return base;
+    }
+    return out;
+  }
+  function loadInputs() {
+    const base = { ...defaultInputs(), road: 'dryAsphalt', ...PRESETS[0].v };
+    try {
+      const raw = localStorage.getItem(STORE) || localStorage.getItem(OLD_STORE);
+      if (!raw) { initialPreset = 0; return base; }
+      return sanitize(JSON.parse(raw), base);
+    } catch { return base; }
   }
   function saveInputs() { try { localStorage.setItem(STORE, JSON.stringify(inputs)); } catch { /* ignore */ } }
 
   // ---------- controls ----------
   function buildControls() {
     $('preset').innerHTML = ['<option value="">Custom</option>', ...PRESETS.map((p, i) => `<option value="${i}">${p.name}</option>`)].join('');
-    $('sliders').innerHTML = CONTROLS.map((g) => `<fieldset><legend>${g.group}</legend>${g.items.map((c) => {
+    $('sliders').innerHTML = CONTROLS.map((g, gi) => `<fieldset><legend>${g.group}</legend>${g.items.map((c) => {
       const hint = c.hint ? `<div class="hint" id="${c.hint.startsWith('hint-') ? c.hint : `h-${c.id}`}">${c.hint.startsWith('hint-') ? '' : c.hint}</div>` : '';
       if (c.options) {
         return `<div class="ctl"><label class="lab" for="${c.id}">${c.label}</label><select id="${c.id}">${c.options.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>${hint}</div>`;
       }
-      return `<div class="ctl"><div class="lab"><label for="${c.id}">${c.label}</label><output id="o-${c.id}" for="${c.id}"></output></div><input type="range" id="${c.id}" min="${c.min}" max="${c.max}" step="${c.step}">${hint}</div>`;
-    }).join('')}</fieldset>`).join('');
-    for (const g of CONTROLS) for (const c of g.items) {
-      $(c.id).addEventListener('input', () => onInput(c));
-    }
+      return `<div class="ctl"><div class="lab"><label for="${c.id}">${c.label}</label><output id="o-${c.id}" for="${c.id}"></output></div><input type="range" id="${c.id}" min="${c.min ?? 0}" max="${c.max ?? 1}" step="${c.step}">${hint}</div>`;
+    }).join('')}${gi === 0 ? '<div id="ticket" class="ticket"></div>' : ''}</fieldset>`).join('');
+    for (const c of ALL) $(c.id).addEventListener('input', () => onInput(c));
     $('preset').addEventListener('change', () => {
       const p = PRESETS[Number($('preset').value)];
       if (!p) return;
-      inputs = { ...inputs, ...p.v };
+      inputs = { ...defaultInputs(), road: 'dryAsphalt', reactionS: inputs.reactionS, ...p.v };
       syncControls(); changed(true);
       $('preset').value = String(PRESETS.indexOf(p));
     });
   }
 
+  const valueOf = (c) => (inputs[c.id] == null && c.dflt ? c.dflt(inputs) : inputs[c.id]);
+
   function syncControls() {
-    for (const g of CONTROLS) for (const c of g.items) {
-      $(c.id).value = String(inputs[c.id]);
-      if (!c.options) $(`o-${c.id}`).textContent = c.fmt(inputs[c.id]);
+    for (const c of ALL) {
+      const el = $(c.id);
+      if (c.range) { const [lo, hi] = c.range(inputs); el.min = lo; el.max = hi; }
+      el.value = String(valueOf(c));
+      if (!c.options) $(`o-${c.id}`).textContent = c.fmt(valueOf(c));
     }
-    const v = buildVehicle(inputs);
+    const v = buildVehicle(inputs), t = typeOf(inputs);
     const maxLb = Math.floor(kgToLb(v.maxCargoKg) / 500) * 500;
     $('hint-cargo').textContent = v.cargoClamped
       ? `Limited to ${Math.round(kgToLb(v.maxCargoKg)).toLocaleString()} lb by 80,000 lb gross / trailer capacity.`
-      : `Gross ${Math.round(kgToLb(TRACTOR.mass + v.trailer.mass)).toLocaleString()} lb (max cargo ${maxLb.toLocaleString()} lb).`;
-    $('cargoCgFt').disabled = inputs.trailerType === 'tanker';
+      : `Max cargo ${maxLb.toLocaleString()} lb for this trailer.`;
+    const tank = inputs.trailerType === 'tanker';
+    $('cargoCgFt').disabled = tank; $('cargoPosFt').disabled = tank;
+    $('hint-cg').textContent = tank ? 'A tanker’s liquid centre is set by the tank shape.'
+      : t.maxCargoCgFt && Number(inputs.cargoCgFt) > t.maxCargoCgFt
+        ? `A flatbed load this tall would break the 13 ft 6 in height limit; using ${v.cargoCgClampedFt.toFixed(2)} ft.`
+        : 'Typical freight 3–5 ft; dense loads near the floor are lower.';
+    const rho = airDensity(inputs.altitudeFt, inputs.tempF);
+    $('hint-air').textContent = `Air density ${rho.toFixed(3)} kg/m³: wind pushes ${Math.round(rho / 1.225 * 100)}% as hard as at sea level, 59 °F.`;
+    drawTicket(v);
+  }
+
+  function drawTicket(v) {
+    const sc = v.scale, row = (label, lb, lim, over) =>
+      `<tr class="${over ? 'over' : ''}"><th>${label}</th><td>${Math.round(lb).toLocaleString()}</td><td>${lim.toLocaleString()}</td></tr>`;
+    const srt = staticRolloverThreshold(v);
+    $('ticket').innerHTML = `<h3>Scale ticket</h3><table><thead><tr><th></th><th>lb</th><th>limit</th></tr></thead><tbody>
+      ${row('Steer axle', sc.steerLb, LIMITS_LB.steer, sc.over.steer)}
+      ${row('Drive tandem', sc.driveLb, LIMITS_LB.drive, sc.over.drive)}
+      ${row('Trailer tandem', sc.trailerLb, LIMITS_LB.trailer, sc.over.trailer)}
+      ${row('Gross', sc.grossLb, LIMITS_LB.gross, sc.over.gross)}</tbody></table>
+      <p class="hint">Static rollover threshold ${srt.g.toFixed(2)} g (${srt.name.toLowerCase()} lifts first).
+      ${Object.values(sc.over).some(Boolean) ? '<b class="warnt">Over a legal limit: slide the tandem or move the load.</b>' : ''}</p>`;
   }
 
   function onInput(c) {
     const el = $(c.id);
     inputs[c.id] = c.options ? el.value : Number(el.value);
+    if (c.id === 'trailerType') { inputs.tandemFt = null; inputs.cargoPosFt = null; }
     if (c.id === 'windMph' && inputs.gustMph < inputs.windMph) inputs.gustMph = inputs.windMph;
     if (c.id === 'gustMph' && inputs.gustMph < inputs.windMph) inputs.windMph = inputs.gustMph;
     $('preset').value = '';
     syncControls();
-    changed(c.id !== 'speedMph' && c.id !== 'windMph' || !job);
+    changed(!MAP_FREE.has(c.id) || !job);
   }
 
-  let restartTimer = 0, mapTimer = 0, lastRatio = null;
+  let restartTimer = 0, mapTimer = 0, steadyTimer = 0, lastRatio = null;
   function changed(remap) {
     saveInputs();
     clearTimeout(restartTimer);
     restartTimer = setTimeout(restart, 120);
+    clearTimeout(steadyTimer);
+    steadyTimer = setTimeout(computeSteady, 150);
     const ratio = inputs.windMph > 0 ? inputs.gustMph / inputs.windMph : 1.4;
     if (remap || Math.abs(ratio - (lastRatio ?? ratio)) > 0.02) {
       clearTimeout(mapTimer);
@@ -124,9 +197,17 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
     if (job) drawMapNow();
   }
 
+  function computeSteady() {
+    steady = steadyState(inputs);
+    crit = criticalWind(inputs);
+    hist.steady = steady.solved ? steady.handWheelDeg : null;
+    lastMath = 0;
+  }
+
   function restart() {
     sim = new Simulation(inputs, (Math.random() * 1e9) >>> 0);
-    hist = []; tip = 0; acc = 0; histT = -1;
+    hist = []; hist.steady = steady?.solved ? steady.handWheelDeg : null;
+    tip = 0; acc = 0; histT = -1;
     top.reset();
     $('banner').hidden = true;
     if (sim.failure) showFailure();
@@ -142,26 +223,28 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
 
   // ---------- gauges and readouts ----------
   const GAUGES = [
-    { id: 'g-tip', label: 'Tip-over', sub: 'Load shifted off the upwind wheels. 100% = wheels lift.' },
+    { id: 'g-tip', label: 'Tip-over', sub: 'Worst axle: load shifted off the upwind wheels. 100% = wheels lift.' },
     { id: 'g-grip', label: 'Tire grip used', sub: 'Worst axle. 100% = tires sliding.' },
     { id: 'g-lane', label: 'Lane position', sub: 'Farthest corner of the rig. Bar ends are the lane lines.' },
   ];
   $('gauges').innerHTML = GAUGES.map((g) => `<div class="gauge"><div class="top"><span>${g.label}</span><b id="${g.id}-v">–</b></div><div class="bar${g.id === 'g-lane' ? ' mid' : ''}"><i id="${g.id}-b"></i></div><div class="sub" id="${g.id}-s">${g.sub}</div></div>`).join('');
   const READ = [
     ['r-app', 'Wind on trailer'], ['r-yaw', 'Wind angle to trailer'], ['r-force', 'Side force'],
-    ['r-steer', 'Steering (road wheels)'], ['r-art', 'Trailer angle'], ['r-roll', 'Trailer lean'],
+    ['r-crab', 'Rig crab angle'], ['r-art', 'Trailer angle'], ['r-roll', 'Trailer lean'],
   ];
   $('readouts').innerHTML = READ.map(([id, l]) => `<div>${l}<b id="${id}">–</b></div>`).join('');
+  const AXN = ['Steer', 'Drive 1', 'Drive 2', 'Trailer 1', 'Trailer 2'];
+  $('axles').innerHTML = AXN.map((n, i) => `<div class="axle" id="ax${i}"><span class="an">${n}</span><b class="al" id="axl${i}">–</b><div class="bar"><i id="axb${i}"></i></div><span class="ag" id="axg${i}">–</span></div>`).join('');
 
   function updateGauges() {
     const m = sim.metrics;
-    const tipV = Math.max(m.ltrTrailer, m.ltrDrive, m.ltrSteer);
-    const grip = Math.max(m.useSteer, m.useDrive, m.useTrailer);
-    const setBar = (id, frac, color) => { const b = $(`${id}-b`); b.style.width = `${Math.min(100, frac * 100)}%`; b.style.background = color; };
-    $('g-tip-v').textContent = `${Math.round(tipV * 100)}%`;
-    setBar('g-tip', tipV, levelColor(pal, tipV, 0.6, 0.9));
+    const tipV = Math.max(...m.ltrAxle);
+    const grip = Math.max(...m.useAxle);
+    const setBar = (el, frac, color) => { el.style.width = `${Math.min(100, Math.max(0, frac) * 100)}%`; el.style.background = color; };
+    $('g-tip-v').textContent = tipV >= 1 ? 'Wheels up' : `${Math.round(tipV * 100)}%`;
+    setBar($('g-tip-b'), tipV, levelColor(pal, tipV, 0.6, 0.9));
     $('g-grip-v').textContent = `${Math.round(grip * 100)}%`;
-    setBar('g-grip', grip, levelColor(pal, grip, 0.7, 0.95));
+    setBar($('g-grip-b'), grip, levelColor(pal, grip, 0.7, 0.95));
     const far = m.farCornerY;
     const over = Math.abs(far) - LANE_HALF;
     $('g-lane-v').textContent = over > 0 ? `${mToFt(over).toFixed(1)} ft over ${far > 0 ? 'left' : 'right'} line`
@@ -170,23 +253,43 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
     b.style.width = `${Math.abs(frac) * 50}%`;
     b.style.left = frac >= 0 ? '50%' : `${50 + frac * 50}%`;
     b.style.background = over > 0 ? pal.danger : Math.abs(frac) > 0.85 ? pal.caution : pal.safe;
-    // left of the road is screen-left: mirror so the bar reads like the windshield view
     b.parentElement.style.transform = 'scaleX(-1)';
+
+    // per-axle: share of the axle's load still on its lighter (upwind) wheels, and grip used
+    for (let i = 0; i < 5; i++) {
+      const share = Math.max(0, (1 - m.ltrAxle[i]) / 2);
+      $(`axl${i}`).textContent = m.liftedAxle[i] ? 'Lifted' : `${Math.round(share * 100)}%`;
+      $(`ax${i}`).classList.toggle('lift', m.liftedAxle[i]);
+      setBar($(`axb${i}`), share * 2, levelColor(pal, 1 - share * 2, 0.6, 0.9));
+      $(`axg${i}`).textContent = `grip ${Math.round(m.useAxle[i] * 100)}%`;
+    }
+    $('hydro').hidden = !m.hydroplaning;
+
+    // counter-steer (wind comes from the right for every slider setting)
+    drawWheel($('wheel'), m.handWheelDeg, steady?.solved ? steady.handWheelDeg : null, pal);
+    $('cs-hand').textContent = `${Math.abs(m.handWheelDeg).toFixed(1)}° ${lr(m.handWheelDeg)}`;
+    $('cs-tires').textContent = `${Math.abs(m.wheelsToRoadDeg).toFixed(2)}° ${m.wheelsToRoadDeg <= 0 ? 'into' : 'with'} the wind`;
+    $('cs-rim').textContent = `${Math.abs(m.rimForceLb).toFixed(1)} lb`;
+    $('cs-peak').textContent = `${sim.peaks.handWheelDeg.toFixed(0)}°`;
+    $('cs-steady').textContent = steady?.solved ? `${Math.abs(steady.handWheelDeg).toFixed(1)}° ${lr(steady.handWheelDeg)}` : 'none';
 
     $('r-app').textContent = `${msToMph(m.apparentSpeed).toFixed(0)} mph`;
     $('r-yaw').textContent = `${Math.abs(m.apparentYawDeg).toFixed(0)}° from ${m.apparentYawDeg >= 0 ? 'right' : 'left'}`;
     $('r-force').textContent = `${Math.round(Math.abs(m.sideForceN) / 4.448).toLocaleString()} lb`;
-    $('r-steer').textContent = `${Math.abs(m.steerDeg).toFixed(2)}° ${m.steerDeg >= 0 ? 'left' : 'right'}`;
+    $('r-crab').textContent = `${Math.abs(m.crabDeg).toFixed(2)}°`;
     $('r-art').textContent = `${Math.abs(m.articulationDeg).toFixed(1)}°`;
     $('r-roll').textContent = `${Math.abs(m.rollDeg).toFixed(1)}°`;
 
     const st = $('status');
     let txt = 'Holding the lane', cls = '';
-    if (sim.failure) { txt = { rollover: 'Rolled over', jackknife: 'Jackknifed', 'trailer-swing': 'Trailer swung out', 'off-road': 'Blown off the road', numerical: 'Simulation error' }[sim.failure.type]; cls = 'bad'; }
-    else if (tipV >= 1) { txt = 'Wheels lifting!'; cls = 'bad'; }
+    const liftI = m.liftedAxle.indexOf(true);
+    if (sim.failure) { txt = { rollover: 'Rolled over', jackknife: 'Jackknifed', 'trailer-swing': 'Trailer swung out', 'off-road': 'Blown out of the lane', numerical: 'Simulation error' }[sim.failure.type]; cls = 'bad'; }
+    else if (liftI >= 0) { txt = `Wheels lifting: ${AXN[liftI].toLowerCase()} axle`; cls = 'bad'; }
     else if (grip > 0.95) { txt = 'Tires sliding'; cls = 'bad'; }
+    else if (m.hydroplaning) { txt = 'Hydroplaning'; cls = 'bad'; }
     else if (over > 0) { txt = 'Pushed over the line'; cls = 'warn'; }
     else if (tipV > 0.6 || grip > 0.7) { txt = 'Fighting the wind'; cls = 'warn'; }
+    else if (Math.abs(m.handWheelDeg) > WORKLOAD_DEG) { txt = 'Working the wheel hard'; cls = 'warn'; }
     st.textContent = txt; st.className = `status ${cls}`;
   }
 
@@ -205,8 +308,8 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
       if (sim.failure?.type === 'rollover') tip = Math.min(Math.PI / 2, tip + dtReal * 1.6 * (0.3 + tip));
       if (sim.elapsed - histT >= 0.05) {
         const m = sim.metrics; histT = sim.elapsed;
-        hist.push({ t: sim.elapsed, ltr: Math.max(m.ltrTrailer, m.ltrDrive, m.ltrSteer),
-          use: Math.max(m.useSteer, m.useDrive, m.useTrailer), lane: mToFt(m.farCornerY) });
+        hist.push({ t: sim.elapsed, ltr: Math.max(...m.ltrAxle), use: Math.max(...m.useAxle),
+          lane: mToFt(m.farCornerY), hw: m.handWheelDeg });
         if (hist.length > 700) hist.shift();
       }
       top.draw(sim, pal, running && !sim.failure ? dtReal * timescale : 0);
@@ -214,6 +317,7 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
       drawCharts($('charts'), hist, pal);
       updateGauges();
       $('clock').textContent = `${sim.elapsed.toFixed(1)} s`;
+      if (now - lastMath > 400) { lastMath = now; updateMath(); }
     }
     requestAnimationFrame(frame);
   }
@@ -229,7 +333,7 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
       if (mine !== job) return;
       drawMapNow();
       $('mapStatus').textContent = done
-        ? `For: ${TRAILER_TYPES[inputs.trailerType].label}, ${Number(inputs.cargoLb).toLocaleString()} lb cargo, ${inputs.road} road, ${inputs.reactionS} s driver.`
+        ? `For: ${typeOf(inputs).label}, ${Number(inputs.cargoLb).toLocaleString()} lb cargo, ${SURFACES[surfaceKey(inputs.road)].label.toLowerCase()}, gusts rising in ${Number(inputs.gustRiseS).toFixed(1)} s, ${inputs.reactionS} s driver.`
         : `Computing… ${Math.round(mine.cells.length / mine.total * 100)}%`;
       if (!done) setTimeout(tick, 0);
     };
@@ -259,30 +363,88 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
   $('gust').addEventListener('click', () => { if (sim && !sim.failure) sim.triggerGust(1); });
   $('timescale').addEventListener('change', () => { timescale = Number($('timescale').value); });
 
-  // theme changes
   const refreshPal = () => { pal = palette(); drawMapNow(); };
   new MutationObserver(refreshPal).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshPal);
-  const resizeObs = new ResizeObserver(() => drawMapNow());
-  resizeObs.observe($('map'));
+  new ResizeObserver(() => drawMapNow()).observe($('map'));
+
+  // ---------- the math, with live values ----------
+  const EQ = [
+    { h: 'Air density', tex: String.raw`\rho = \frac{p_0\,(1 - 2.256\times10^{-5}\,h)^{5.256}}{R\,T}`,
+      p: 'International Standard Atmosphere pressure at your elevation, ideal gas at your temperature. Every aerodynamic force scales with ρ.', live: 'rho' },
+    { h: 'Wind at trailer height', tex: String.raw`V(z) = V_{10}\left(\frac{z}{10\,\mathrm{m}}\right)^{\alpha}`,
+      p: 'Power-law boundary layer: α = 0.14 in open country, 0.22 among trees and buildings; a bridge adds 15 m of height.', live: 'hf' },
+    { h: 'Apparent wind and yaw angle', tex: String.raw`\vec V_a = \vec V_w - \vec V_{truck},\qquad \beta = \operatorname{atan2}(v_a,\,-u_a)`,
+      p: 'The trailer feels the wind plus its own motion: driving faster raises the airspeed and swings the angle forward.', live: 'app' },
+    { h: 'Side force and lift', tex: String.raw`F_y = \tfrac12\rho V_a^2 A_s\, C_S(\beta),\quad C_S = \sin\beta\,(1+0.4\sin2\beta),\quad L = \tfrac12\rho V_a^2 A_p\,0.3\sin^2\beta`,
+      p: 'Wind-tunnel shape for high-sided lorries (Baker; Coleman & Baker). The push acts 35–50% back from the leading end, at the height of the box’s area centre.', live: 'force' },
+    { h: 'Tire friction and hydroplaning', tex: String.raw`\mu = \mu_0\,(1 - g\,\Delta V)\left(\frac{F_z}{F_{rated}}\right)^{-0.12},\qquad V_p = 7.95\sqrt{\frac{1.4\,p}{\mathrm{FAR}}}`,
+      p: 'Grip falls with speed on wet roads and rises slightly on lightly loaded tires. Horne’s hydroplaning speed uses tire pressure and footprint aspect ratio; grip fades as (V/V_p)⁴ beyond it.', live: 'mu' },
+    { h: 'Brush tire (Fiala) with slide-down and lag', tex: String.raw`F_y = C_\alpha\tan\alpha - \frac{C_\alpha^2\tan\alpha|\tan\alpha|}{3\mu F_z} + \frac{C_\alpha^3\tan^3\alpha}{27\mu^2F_z^2},\qquad \dot\alpha = \frac{u}{\sigma}(\alpha_{kin}-\alpha)`,
+      p: 'Cornering stiffness grows with load and saturates at μF_z; past that the force decays toward sliding friction. The slip angle lags its kinematic value over a 0.75 m relaxation length.', live: 'tire' },
+    { h: 'Roll: tractor and trailer, coupled at the fifth wheel', tex: String.raw`I_{x,i}\ddot\phi_i = m_{s,i} g h'_i\sin\phi_i - m_{s,i} a_y h'_i + F^{aero}_{y,i}(h_{cp}-h_r) - \sum_k (K_k\phi_i + C_k\dot\phi_i) \pm M_{5w}`,
+      p: 'Each axle has suspension and tire roll stiffness in series and its own roll centre. The fifth wheel passes roll moment between the bodies, up to kingpin load × plate half-width.', live: 'roll' },
+    { h: 'Load transfer and wheel lift', tex: String.raw`\mathrm{LTR}_k = \frac{2\,\Delta M_k}{F_{z,k}\,T_k},\qquad |\mathrm{LTR}_k| \ge 1 \Rightarrow \text{upwind wheels lift}`,
+      p: 'Once a wheel lifts, that axle resists no more roll moment. A sharp gust can lift a wheel and let it drop back; a run counts as a rollover when a body leans past 12°.', live: 'ltr' },
+    { h: 'Static rollover threshold', tex: String.raw`\frac{a_y}{g} = \frac{F_z T/2}{g\left[m_s h_s + m_u h_u + \dfrac{m_s^2 g\, h'^2}{K - m_s g h'}\right]}`,
+      p: 'The steady cornering acceleration that lifts the weakest axle group, counting the CG moving outward as the body leans.', live: 'srt' },
+    { h: 'Steering effort', tex: String.raw`M_{kp} = (t_p + t_c)\,F_{y,steer},\qquad F_{rim} = \frac{M_{kp}}{i_s\,\eta\,(1+k_a)\,r_w}`,
+      p: `Aligning moment from pneumatic trail (it falls to zero as the tires slide) plus ${(CASTER_TRAIL * 1000).toFixed(0)} mm caster trail, through a ${STEER_RATIO}:1 gear at ${Math.round(STEER_EFFICIENCY * 100)}% efficiency with ×${1 + POWER_ASSIST} power assist, felt on a ${Math.round(RIM_RADIUS / 0.0254 * 2)} in wheel.`, live: 'rim' },
+    { h: 'Counter-steer to hold the lane', tex: String.raw`\dot{\mathbf x}(\psi_1,\psi_2,\delta,\phi_1,\phi_2,F_x)=\mathbf 0 \;\Rightarrow\; \delta_{hw} = i_s\,\delta`,
+      p: 'A Newton solve of the full model with no drift and no yaw: the steer and crab the rig needs just to go straight in the mean wind. Bisection on wind speed finds the steady crosswind that first lifts a wheel or saturates a tire.', live: 'steady' },
+  ];
+  $('math').innerHTML = EQ.map((e, i) => `<div class="eq"><h3>${e.h}</h3><div class="tex" data-tex="${i}"><code>${e.tex.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></div><p>${e.p}</p><p class="live" id="live-${e.live}"></p></div>`).join('');
+  function renderTex() {
+    if (!window.katex) return false;
+    document.querySelectorAll('.tex[data-tex]').forEach((el) => {
+      try { window.katex.render(EQ[Number(el.dataset.tex)].tex, el, { displayMode: true, throwOnError: false }); } catch { /* keep source */ }
+    });
+    return true;
+  }
+  if (!renderTex()) $('katexjs')?.addEventListener('load', renderTex);
+
+  function updateMath() {
+    const m = sim.metrics, v = sim.veh, aux = sim.aux;
+    const set = (k, html) => { const el = $(`live-${k}`); if (el) el.innerHTML = `Now: ${html}`; };
+    set('rho', `ρ = ${sim.rho.toFixed(3)} kg/m³, ${Math.round(sim.rho / 1.225 * 100)}% of sea level`);
+    set('hf', `trailer centre of pressure ${mToFt(v.trailer.cpHeight).toFixed(1)} ft up, where the wind is ${Math.round(sim.hf.trailer * 100)}% of the reported ${msToMph(m.windSpeed).toFixed(0)} mph`);
+    set('app', `V<sub>a</sub> = ${msToMph(m.apparentSpeed).toFixed(0)} mph at β = ${Math.abs(m.apparentYawDeg).toFixed(1)}°`);
+    set('force', `trailer F<sub>y</sub> = ${Math.round(Math.abs(aux.sideForce2) / 4.448).toLocaleString()} lb on ${Math.round(v.trailer.sideArea / 0.0929)} sq ft; lift ${Math.round(aux.lift / 4.448).toLocaleString()} lb`);
+    const fz = v.axles[3].Fz0 / v.axles[3].tires, rated = v.axles[3].tireRated;
+    const fr = tireFriction(sim.surface, mphToMs(inputs.speedMph), fz, rated, v.tirePsi);
+    const vp = hydroplaneSpeedMph(v.tirePsi, fz, rated);
+    set('mu', `trailer tire μ = ${fr.peak.toFixed(2)} peak, ${fr.slide.toFixed(2)} sliding; hydroplaning from ${vp.toFixed(0)} mph at ${v.tirePsi} psi${SURFACES[sim.surface].planing ? '' : ' (only on standing water or slush)'}`);
+    set('tire', `slip angles ${aux.alpha.map((a) => (a * 180 / Math.PI).toFixed(2)).join(', ')}° (steer → trailer 2)`);
+    set('roll', `tractor ${m.tractorRollDeg.toFixed(2)}°, trailer ${m.rollDeg.toFixed(2)}°; fifth-wheel moment ${(Math.abs(aux.Mfw) / 1356).toFixed(1)} of ${(aux.fwCap / 1356).toFixed(1)} kft·lb`);
+    set('ltr', `LTR ${m.ltrAxle.map((l) => l.toFixed(2)).join(', ')}${sim.firstLift ? `; first lift: ${sim.firstLift.axle}` : ''}`);
+    const srt = staticRolloverThreshold(v);
+    set('srt', `${srt.g.toFixed(2)} g, ${srt.name.toLowerCase()} first`);
+    set('rim', `M<sub>kp</sub> = ${Math.round(Math.abs(aux.kingpinTorque))} N·m → ${Math.abs(m.rimForceLb).toFixed(1)} lb at the rim`);
+    if (steady && crit) {
+      const lim = Number.isFinite(crit.mph) ? `Steady crosswind limit at ${inputs.speedMph} mph: <b>${crit.mph.toFixed(0)} mph</b> (${crit.limit}).` : 'No steady limit below 120 mph.';
+      set('steady', steady.solved
+        ? `hold ${Math.abs(steady.handWheelDeg).toFixed(1)}° ${lr(steady.handWheelDeg)} on the wheel (${Math.abs(steady.roadWheelDeg).toFixed(2)}° at the road wheels); tires ${Math.abs(steady.wheelsToRoadDeg).toFixed(2)}° into the wind; trailer crab ${Math.abs(steady.crabTrailerDeg).toFixed(2)}°. ${lim}`
+        : `no steady balance: this wind alone is more than the rig can hold. ${lim}`);
+    }
+  }
 
   // ---------- model notes ----------
-  const v0 = buildVehicle(inputs);
   const MODEL = [
-    ['Rig', `Tractor ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb, ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase, joined to the trailer at the fifth wheel. Tractor and trailer each move and turn freely, so the trailer can swing and jackknife. Trailer side area ${Math.round(v0.trailer.sideArea / 0.0929)} sq ft for the ${v0.trailer.label}.`],
-    ['Wind', 'Reported wind is at 33 ft and is scaled down to trailer height (open country loses about 17%). The truck feels the wind plus its own motion, so speed raises the force and swings the wind angle forward. Gusts rise and fall over 3–8 s; turbulence adds constant buffeting.'],
-    ['Aerodynamics', 'Side force uses wind-tunnel trends for high-sided trucks: it climbs steeply up to about 30° and peaks near 60°. Lift at high angles lightens the tires. The push acts ahead of the trailer middle at small angles, which is why the trailer shoves the back of the tractor.'],
-    ['Tires', 'Each axle group uses a brush tire model: grip builds with slip, then saturates at road grip × load. Drive tires share grip between pulling and holding the road.'],
-    ['Tip-over', 'The trailer leans on its suspension. Load moves from the upwind to the downwind tires as the wind pushes high on the box and the body leans. When the upwind tires carry nothing for a quarter-second, the rig is counted as rolled over.'],
-    ['Driver', 'The driver steers to keep the rig centred in the lane, judging drift after their reaction delay and feeling the cab yaw sooner through the seat. Slower drivers have to correct more gently or they over-correct.'],
-    ['Left out', 'Cargo shifting and tank slosh, the tractor’s own lean, braking, hills and curves, other traffic, and wind shadows from cuts and overpasses. Real trailers, loads and roads vary.'],
+    ['Rig', `Tractor ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb on a ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase with a steer axle and two drive axles; the trailer rides on the fifth wheel and a two-axle tandem. Each of the five axles has its own load, tires, track, suspension and roll centre. Tandem slide, fifth-wheel position and load placement set the axle weights on the scale ticket.`],
+    ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time; turbulence adds constant buffeting. Thin air at altitude or in heat pushes less.'],
+    ['Tires and road', 'Nine surfaces with peak and sliding grip, speed sensitivity on wet roads, more grip per pound on lightly loaded tires, and hydroplaning that depends on tire pressure. Tires take about 0.75 m of rolling to build force.'],
+    ['Lean and lift', 'Tractor and trailer lean separately on their springs and tires, joined by the fifth wheel. Each axle’s load shifts downwind; once an axle’s upwind wheels lift it stops resisting. A body leaning past 12° is going over.'],
+    ['Steering', 'The driver steers to keep the rig centred, after a reaction delay, feeling the cab yaw sooner through the seat. Steering-wheel angle is road-wheel angle × 22. Rim pull comes from the tires’ aligning moment through the steering gear and power assist.'],
+    ['Drawn larger', `In the top view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The steering-wheel dial shows the true angle.`],
+    ['Left out', 'Cargo shifting and tank slosh, frame twist, braking, hills and curves, other traffic, and wind shadows from cuts and overpasses. Many parameters are typical values, not measurements of one specific truck.'],
   ];
   $('model').innerHTML = MODEL.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join('');
-  void DEG; void MAX_GROSS_KG;
 
   buildControls();
+  if (initialPreset != null) $('preset').value = String(initialPreset);
   syncControls();
   pal = palette();
+  computeSteady();
   restart();
   startMap();
   requestAnimationFrame(frame);

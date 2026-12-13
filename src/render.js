@@ -100,7 +100,7 @@ export class TopView {
     }
     // tractor wheels
     for (const side of [1, -1]) {
-      wheel(s[0], s[1], s[2], T.steer, side * 1.0, 1.0, 0.35, sim.delta * 4, tireCol(m.useSteer));
+      wheel(s[0], s[1], s[2], T.steer, side * 1.0, 1.0, 0.35, sim.delta * STEER_DRAW_X, tireCol(m.useSteer));
       for (const dx of [-0.65, 0.65]) wheel(s[0], s[1], s[2], -T.drive + dx, side * 0.95, 1.0, 0.55, 0, tireCol(m.useDrive));
     }
     // tractor: frame, cab, hood
@@ -172,6 +172,9 @@ export class TopView {
   }
 }
 
+export const STEER_DRAW_X = 4;   // road-wheel steer is drawn this many times actual
+export const LEAN_DRAW_X = 3;    // rear-view lean is drawn this many times actual
+
 // ---------- rear view ----------
 export function drawRear(canvas, sim, pal, tip) {
   const { ctx, w, h } = fit(canvas);
@@ -180,8 +183,7 @@ export function drawRear(canvas, sim, pal, tip) {
   const cx = w / 2, gy = h - 34;
   ctx.fillStyle = pal.sky; ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = pal.asphalt; ctx.fillRect(0, gy, w, h - gy);
-  const EX = 4;
-  let phi = sim.s[14] * EX;          // trailer body roll
+  const phi = Math.max(-0.7, Math.min(0.7, sim.s[14] * LEAN_DRAW_X));   // trailer body roll
   // Viewer behind the trailer: the rig's left (+y) is screen-left.
   const toScreen = (l, z) => ({ x: cx - l * k, y: gy - z * k });
   const half = R.track / 2;
@@ -260,9 +262,10 @@ export function drawCharts(canvas, hist, pal) {
   const { ctx, w, h } = fit(canvas);
   ctx.clearRect(0, 0, w, h);
   const rows = [
-    { key: 'ltr', label: 'Tip-over (100% = wheels lift)', min: 0, max: 1.2, lines: [{ v: 1, c: pal.danger }, { v: 0.6, c: pal.caution }], fmt: (v) => `${Math.round(v * 100)}%` },
+    { key: 'ltr', label: 'Tip-over (100% = wheels lift)', min: 0, max: 1.2, cap: true, lines: [{ v: 1, c: pal.danger }, { v: 0.6, c: pal.caution }], fmt: (v) => `${Math.round(v * 100)}%` },
     { key: 'use', label: 'Tire grip used', min: 0, max: 1.05, lines: [{ v: 1, c: pal.danger }, { v: 0.7, c: pal.caution }], fmt: (v) => `${Math.round(v * 100)}%` },
     { key: 'lane', label: 'Farthest corner from lane centre (ft, + = left)', min: -12, max: 12, lines: [{ v: LANE_HALF / 0.3048, c: pal.caution }, { v: -LANE_HALF / 0.3048, c: pal.caution }, { v: 0, c: pal.rule }], fmt: (v) => `${v.toFixed(1)} ft` },
+    { key: 'hw', label: 'Steering wheel (degrees, + = left; dashed = steady hold)', min: -30, max: 30, lines: [{ v: 0, c: pal.rule }, ...(hist.steady != null ? [{ v: hist.steady, c: pal.accent }] : [])], fmt: (v) => `${v.toFixed(0)}°` },
   ];
   const rh = h / rows.length, padL = 8, padR = 64;
   ctx.font = '600 13px Overpass, sans-serif'; ctx.textBaseline = 'top';
@@ -282,7 +285,7 @@ export function drawCharts(canvas, hist, pal) {
       if (started) ctx.lineTo(x, y); else { ctx.moveTo(x, y); started = true; } }
     ctx.stroke();
     if (hist.length) { const v = hist[hist.length - 1][r.key]; ctx.fillStyle = pal.ink; ctx.textBaseline = 'middle';
-      ctx.fillText(r.fmt(v), w - padR + 8, Y(v)); ctx.textBaseline = 'top'; }
+      ctx.fillText(r.cap && v >= 1 ? 'lift' : r.fmt(v), w - padR + 8, Y(v)); ctx.textBaseline = 'top'; }
   });
 }
 
@@ -299,6 +302,10 @@ export function drawMap(canvas, job, inputs, pal) {
     const i = S.indexOf(c.speedMph), j = W.indexOf(c.windMph);
     const x = padL + i * cw, y = padT + (W.length - 1 - j) * ch;
     ctx.fillStyle = col[c.level]; ctx.fillRect(x + 1, y + 1, cw - 2, ch - 2);
+    if (c.level === 'caution' && cw > 22 && c.reason) {
+      ctx.fillStyle = '#3a2c00'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText({ 'wheel load': 'T', grip: 'G', lane: 'L', steering: 'W' }[c.reason] ?? '', x + cw / 2, y + ch / 2);
+    }
     if (c.level === 'danger' && cw > 22) {
       ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText({ rollover: 'R', jackknife: 'J', 'trailer-swing': 'S', 'off-road': 'O', numerical: '?' }[c.result.failure.type] ?? '!', x + cw / 2, y + ch / 2);
@@ -327,4 +334,30 @@ export function drawMap(canvas, job, inputs, pal) {
   }
   ctx.textAlign = 'left';
   return { padL, padT, cw, ch };
+}
+
+// ---------- steering wheel dial ----------
+// Drawn at true angle (no exaggeration). steadyDeg: hold angle from the equilibrium solve.
+export function drawWheel(canvas, handDeg, steadyDeg, pal) {
+  const { ctx, w, h } = fit(canvas);
+  ctx.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 10;
+  // + = left = counter-clockwise on screen
+  const ang = (d) => -d * Math.PI / 180;
+  if (steadyDeg != null && Number.isFinite(steadyDeg)) {
+    const a = ang(steadyDeg) - Math.PI / 2;
+    ctx.strokeStyle = pal.accent; ctx.lineWidth = 3; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (R - 16), cy + Math.sin(a) * (R - 16));
+    ctx.lineTo(cx + Math.cos(a) * (R + 8), cy + Math.sin(a) * (R + 8)); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang(handDeg));
+  ctx.strokeStyle = pal.ink; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.arc(0, 0, R - 6, 0, 7); ctx.stroke();
+  ctx.lineWidth = 7;
+  for (const a of [Math.PI / 2, Math.PI * 7 / 6, -Math.PI / 6]) {
+    ctx.beginPath(); ctx.moveTo(Math.cos(a) * 12, Math.sin(a) * 12); ctx.lineTo(Math.cos(a) * (R - 8), Math.sin(a) * (R - 8)); ctx.stroke();
+  }
+  ctx.fillStyle = pal.ink; ctx.beginPath(); ctx.arc(0, 0, 14, 0, 7); ctx.fill();
+  ctx.fillStyle = pal.accent; ctx.fillRect(-4, -R - 1, 8, 12);   // top-centre mark
+  ctx.restore();
 }
