@@ -240,7 +240,7 @@ export function evaluate(s, ctx) {
     phid[0], phiAcc[0], phid[1], phiAcc[1], ...alphaDot];
   const aux = {
     u1: u[0], v1: v[0], u2: u[1], ay1b: ayb[0], ay2b: ayb[1],
-    Fz, Fy: tires.Fy, use: tires.use, sliding: tires.sliding, cap: tires.cap, ltr, lifted, alpha, alphaKin,
+    Fz, Fy: tires.Fy, FxTire: tires.Fx, xcp: [A1.xcp, A2.xcp], use: tires.use, sliding: tires.sliding, cap: tires.cap, ltr, lifted, alpha, alphaKin,
     hydroplaning: tires.hyd.some(Boolean), kingpinTorque, driverTorque, rimForce: driverTorque / RIM_RADIUS,
     sideForce1: A1.Fy, sideForce2: A2.Fy, beta2: ra2.beta, apparent2: ra2.speed, q2: A2.q,
     lift: A1.lift + A2.lift, hitchForce: { x: lx, y: ly }, Mfw, fwCap,

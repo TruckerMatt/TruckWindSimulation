@@ -197,7 +197,7 @@ export function buildVehicle(inputs) {
     yawInertia: izz, rollInertiaCg: ixxSprung,
     cgHeight: cgH, sideArea, cpHeight, csFactor: t.csFactor,
     frontalArea: typeKey === 'flatbed' ? 3 + cargoHeight * 2.4 : 10.5,
-    cargoPos: xc, cargoLen,
+    cargoPos: xc, cargoLen, cargoHeight,
     // legacy lumped roll values (v1 dynamics)
     track: AXLE_HW.trailer.track, rollCenterH: AXLE_HW.trailer.rollCentre,
     rollStiffness: trailerK,

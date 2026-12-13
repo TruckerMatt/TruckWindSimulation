@@ -81,6 +81,28 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
   let sim = null, hist = [], running = true, timescale = 1, tip = 0, lastFrame = 0, acc = 0, histT = -1;
   let job = null, mapGeom = null, pal = null, steady = null, crit = null, lastMath = 0;
   const top = new TopView($('top'));
+  let view3d = null;
+  import('./render3d.js').then((m) => {
+    view3d = new m.ChaseView($('chase'));
+    view3d.forces = $('forces').getAttribute('aria-pressed') === 'true';
+    view3d.leanX = $('leanx').checked ? 3 : 1;
+    if (sim) view3d.reset(sim, pal ?? palette(), inputs);
+  }).catch(() => {
+    $('chaseMsg').textContent = 'The 3D view could not load (it needs WebGL and the three.js library). The lane view below shows the same run.';
+    $('chaseMsg').hidden = false;
+    $('legend').hidden = true;
+  });
+  document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('[data-view]').forEach((o) => o.setAttribute('aria-pressed', String(o === b)));
+    view3d?.setView(b.dataset.view);
+  }));
+  $('forces').addEventListener('click', () => {
+    const on = $('forces').getAttribute('aria-pressed') !== 'true';
+    $('forces').setAttribute('aria-pressed', String(on));
+    $('legend').hidden = !on;
+    if (view3d) view3d.forces = on;
+  });
+  $('leanx').addEventListener('change', () => { if (view3d) view3d.leanX = $('leanx').checked ? 3 : 1; });
 
   // Stored values are checked against what the controls accept: unknown trailer types or
   // surfaces, and non-numbers, fall back to defaults; numbers are clamped to slider range.
@@ -210,6 +232,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     hist = []; hist.steady = steady?.solved ? steady.handWheelDeg : null;
     tip = 0; acc = 0; histT = -1;
     top.reset();
+    view3d?.reset(sim, pal ?? palette(), inputs);
     $('banner').hidden = true;
     if (sim.failure) showFailure();
   }
@@ -314,6 +337,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
         if (hist.length > 700) hist.shift();
       }
       top.draw(sim, pal, running && !sim.failure ? dtReal * timescale : 0);
+      view3d?.draw(sim, pal, tip, running && !sim.failure ? dtReal * timescale : 0, inputs);
       drawRear($('rear'), sim, pal, tip);
       drawCharts($('charts'), hist, pal);
       updateGauges();
@@ -364,7 +388,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
   $('gust').addEventListener('click', () => { if (sim && !sim.failure) sim.triggerGust(1); });
   $('timescale').addEventListener('change', () => { timescale = Number($('timescale').value); });
 
-  const refreshPal = () => { pal = palette(); drawMapNow(); };
+  const refreshPal = () => { pal = palette(); drawMapNow(); if (sim) view3d?.reset(sim, pal, inputs); };
   new MutationObserver(refreshPal).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshPal);
   new ResizeObserver(() => drawMapNow()).observe($('map'));
@@ -436,7 +460,8 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     ['Tires and road', 'Nine surfaces with peak and sliding grip, speed sensitivity on wet roads, more grip per pound on lightly loaded tires, and hydroplaning that depends on tire pressure. Tires take about 0.75 m of rolling to build force.'],
     ['Lean and lift', 'Tractor and trailer lean separately on their springs and tires, joined by the fifth wheel. Each axle’s load shifts downwind; once an axle’s upwind wheels lift it stops resisting. A body leaning past 12° is going over.'],
     ['Steering', 'The driver steers to keep the rig centred, after a reaction delay, feeling the cab yaw sooner through the seat. Steering-wheel angle is road-wheel angle × 22. Rim pull comes from the tires’ aligning moment through the steering gear and power assist.'],
-    ['Drawn larger', `In the top view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The steering-wheel dial shows the true angle.`],
+    ['Drawn larger', `In the lane view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The 3D view shows true angles unless you tick Lean ×3; lifted wheels are raised by the body’s lean past lift-off, an approximation. The steering-wheel dial shows the true angle.`],
+    ['3D forces', 'Arrows are drawn from the model each frame at one scale (1 m = 2 kN): wind force at each body’s centre of pressure, each axle’s tire side force at the ground, drive-tire pull, and the force the fifth wheel passes between trailer and tractor. Arcs on the ground fill as each axle uses its grip.'],
     ['Left out', 'Cargo shifting and tank slosh, frame twist, braking, hills and curves, other traffic, and wind shadows from cuts and overpasses. Many parameters are typical values, not measurements of one specific truck.'],
   ];
   $('model').innerHTML = MODEL.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join('');
