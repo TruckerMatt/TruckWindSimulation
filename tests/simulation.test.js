@@ -157,3 +157,30 @@ test('black ice, loaded van: drive tires let go first and it is called a jackkni
   assert.equal(sim.failure?.type, 'jackknife');
   assert.match(sim.firstSlide.axle, /Drive/);
 });
+
+test('wheels leave the road under a sharp gust and set back down', () => {
+  const sim = new Simulation(steady({ windMph: 40, gustMph: 60, gustRiseS: 0.3 }), 1);
+  let gusted = false, maxGap = 0;
+  while (sim.elapsed < 10 && !sim.failure) {
+    if (!gusted && sim.elapsed > 2) { sim.triggerGust(1); gusted = true; }
+    sim.step();
+    maxGap = Math.max(maxGap, ...sim.metrics.liftGapIn);
+  }
+  assert.equal(sim.failure, null);
+  assert.ok(maxGap > 2, `wheels should clear the road by inches, got ${maxGap}`);
+  assert.ok(sim.peaks.landings >= 1, 'wheels should land again');
+  assert.ok(Math.max(...sim.metrics.liftGapIn) === 0, 'all wheels back on the road at the end');
+});
+
+test('no wind: axles sit level and no wheel is lifted', () => {
+  const sim = new Simulation(steady({ windMph: 0 }), 1);
+  while (sim.elapsed < 3) sim.step();
+  assert.ok(sim.metrics.axleRollDeg.every((t) => Math.abs(t) < 1e-6));
+  assert.ok(sim.metrics.liftedAxle.every((l) => !l));
+});
+
+test('rollover is called when a centre of gravity passes the downwind tires', () => {
+  const r = runScenario(steady({ windMph: 70, cargoLb: 0 }), 10);
+  assert.equal(r.failure?.type, 'rollover');
+  assert.match(r.failure.message, /centre of gravity went past its downwind tires/);
+});

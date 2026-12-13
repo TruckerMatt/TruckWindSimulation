@@ -11,7 +11,7 @@ export const DT = 0.005;
 export const LANE_HALF = 1.83;        // 12 ft lane
 export const SHOULDER = 3.0;          // right side: beyond this past the lane edge = off the road
 export const NEXT_LANE = 3.66;        // left side: a full adjacent lane, then the median
-const ROLLOVER_DEG = 12;              // body roll past which the rig is going over (well beyond lift-off)
+const ROLLOVER_HARD_DEG = 40;         // safety stop: the roll model is not meant for bigger angles
 const JACKKNIFE_DEG = 25;
 const ENGINE_POWER = 330e3;           // W
 export const WARMUP_S = 30;           // hidden lead-in: wind builds while the driver settles
@@ -58,7 +58,8 @@ export class Simulation {
 
   _resetPeaks() {
     this.peaks = { ltrTrailer: 0, ltrDrive: 0, ltrSteer: 0, tireUse: 0, laneExcess: -Infinity,
-      handWheelDeg: 0, rimForceLb: 0, ltrAxle: [0, 0, 0, 0, 0] };
+      handWheelDeg: 0, rimForceLb: 0, ltrAxle: [0, 0, 0, 0, 0], liftGapIn: 0, landings: 0 };
+    this.wasLifted = false;
     this.firstLift = null;
     this.firstSlide = null;
     this.laneTime = 0;
@@ -168,6 +169,8 @@ export class Simulation {
       ltrAxle: aux.ltr.map(Math.abs),
       useAxle: aux.use,
       liftedAxle: aux.lifted,
+      liftGapIn: aux.gap.map((g) => g / 0.0254),
+      axleRollDeg: aux.theta.map((t) => t / DEG),
       slidingAxle: aux.sliding,
       hydroplaning: aux.hydroplaning,
       apparentYawDeg: aux.beta2 / DEG,
@@ -188,6 +191,10 @@ export class Simulation {
       p.handWheelDeg = Math.max(p.handWheelDeg, Math.abs(m.handWheelDeg));
       p.rimForceLb = Math.max(p.rimForceLb, Math.abs(m.rimForceLb));
       for (let i = 0; i < 5; i++) p.ltrAxle[i] = Math.max(p.ltrAxle[i], m.ltrAxle[i]);
+      p.liftGapIn = Math.max(p.liftGapIn, ...m.liftGapIn);
+      const up = m.liftedAxle.some(Boolean);
+      if (this.wasLifted && !up) { p.landings++; this.lastLanding = m.t; }   // wheels set back down
+      this.wasLifted = up;
       if (!this.firstSlide) {
         const i = m.slidingAxle.indexOf(true);
         if (i >= 0) this.firstSlide = { axle: this.veh.axles[i].name, kind: this.veh.axles[i].kind, t: m.t };
@@ -203,14 +210,17 @@ export class Simulation {
     const m = this.metrics;
     if (m.laneExcess > 0) { this.laneTime += dt; this.laneDeparted = true; }
     const fail = (type, message) => { this.failure = { type, t: this.t, message }; };
+    // Point of no return: a body's centre of gravity has moved past its downwind tire edge,
+    // so gravity now helps tip it over.
+    const tip = this.aux.tipRatio.map(Math.abs);
     const rollMax = Math.max(Math.abs(m.rollDeg), Math.abs(m.tractorRollDeg));
     // Off-road limits differ by side: to the right (−y) a 10 ft shoulder; to the left (+y)
     // a whole adjacent lane, then the median edge.
     const edge = m.farCornerY > 0 ? NEXT_LANE : SHOULDER;
-    if (rollMax > ROLLOVER_DEG) {
-      const which = Math.abs(m.rollDeg) >= Math.abs(m.tractorRollDeg) ? 'trailer' : 'tractor';
+    if (tip[0] >= 1 || tip[1] >= 1 || rollMax > ROLLOVER_HARD_DEG) {
+      const which = tip[1] >= tip[0] ? 'trailer' : 'tractor';
       const first = this.firstLift ? ` First wheels off the ground: ${this.firstLift.axle}.` : '';
-      fail('rollover', `Rollover: the ${which} tipped past the point of no return.${first}`);
+      fail('rollover', `Rollover: the ${which}’s centre of gravity went past its downwind tires.${first}`);
     } else if (Math.abs(m.articulationDeg) > JACKKNIFE_DEG) {
       // Which tires let go first decides the mode: drive tires sliding lets the tractor
       // spin into the trailer (jackknife); trailer tires sliding swings the trailer out.

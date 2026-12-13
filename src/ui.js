@@ -282,7 +282,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     // per-axle: share of the axle's load still on its lighter (upwind) wheels, and grip used
     for (let i = 0; i < 5; i++) {
       const share = Math.max(0, (1 - m.ltrAxle[i]) / 2);
-      $(`axl${i}`).textContent = m.liftedAxle[i] ? 'Lifted' : `${Math.round(share * 100)}%`;
+      $(`axl${i}`).textContent = m.liftedAxle[i] ? `Up ${m.liftGapIn[i].toFixed(1)} in` : `${Math.round(share * 100)}%`;
       $(`ax${i}`).classList.toggle('lift', m.liftedAxle[i]);
       setBar($(`axb${i}`), share * 2, levelColor(pal, 1 - share * 2, 0.6, 0.9));
       $(`axg${i}`).textContent = `grip ${Math.round(m.useAxle[i] * 100)}%`;
@@ -308,7 +308,8 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     let txt = 'Holding the lane', cls = '';
     const liftI = m.liftedAxle.indexOf(true);
     if (sim.failure) { txt = { rollover: 'Rolled over', jackknife: 'Jackknifed', 'trailer-swing': 'Trailer swung out', 'off-road': 'Blown out of the lane', numerical: 'Simulation error' }[sim.failure.type]; cls = 'bad'; }
-    else if (liftI >= 0) { txt = `Wheels lifting: ${AXN[liftI].toLowerCase()} axle`; cls = 'bad'; }
+    else if (liftI >= 0) { txt = `Wheels off the road: ${AXN[liftI].toLowerCase()} axle, ${Math.max(...m.liftGapIn).toFixed(1)} in`; cls = 'bad'; }
+    else if (sim.peaks.landings > 0 && sim.elapsed - (sim.lastLanding ?? -9) < 3) { txt = 'Wheels set back down'; cls = 'warn'; }
     else if (grip > 0.95) { txt = 'Tires sliding'; cls = 'bad'; }
     else if (m.hydroplaning) { txt = 'Hydroplaning'; cls = 'bad'; }
     else if (over > 0) { txt = 'Pushed over the line'; cls = 'warn'; }
@@ -333,7 +334,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       if (sim.elapsed - histT >= 0.05) {
         const m = sim.metrics; histT = sim.elapsed;
         hist.push({ t: sim.elapsed, ltr: Math.max(...m.ltrAxle), use: Math.max(...m.useAxle),
-          lane: mToFt(m.farCornerY), hw: m.handWheelDeg });
+          lane: mToFt(m.farCornerY), hw: m.handWheelDeg, gap: Math.max(...m.liftGapIn) });
         if (hist.length > 700) hist.shift();
       }
       top.draw(sim, pal, running && !sim.failure ? dtReal * timescale : 0);
@@ -409,8 +410,8 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       p: 'Cornering stiffness grows with load and saturates at μF_z; past that the force decays toward sliding friction. The slip angle lags its kinematic value over a 0.75 m relaxation length.', live: 'tire' },
     { h: 'Roll: tractor and trailer, coupled at the fifth wheel', tex: String.raw`I_{x,i}\ddot\phi_i = m_{s,i} g h'_i\sin\phi_i - m_{s,i} a_y h'_i + F^{aero}_{y,i}(h_{cp}-h_r) - \sum_k (K_k\phi_i + C_k\dot\phi_i) \pm M_{5w}`,
       p: 'Each axle has suspension and tire roll stiffness in series and its own roll centre. The fifth wheel passes roll moment between the bodies, up to kingpin load × plate half-width.', live: 'roll' },
-    { h: 'Load transfer and wheel lift', tex: String.raw`\mathrm{LTR}_k = \frac{2\,\Delta M_k}{F_{z,k}\,T_k},\qquad |\mathrm{LTR}_k| \ge 1 \Rightarrow \text{upwind wheels lift}`,
-      p: 'Once a wheel lifts, that axle resists no more roll moment. A sharp gust can lift a wheel and let it drop back; a run counts as a rollover when a body leans past 12°.', live: 'ltr' },
+    { h: 'Axle roll, wheel lift and touchdown', tex: String.raw`I_u\ddot\theta_k = -\Delta F_k\tfrac{T}{2} + (m_u a_y - F_{y,k})h_{rc} - m_u a_y h_u + K_s(\phi-\theta_k) + C_s(\dot\phi-\dot\theta_k),\quad \Delta F_k = \operatorname{clamp}\!\Big(\tfrac{2}{T}(K_t\theta_k + C_t\dot\theta_k),\,\pm F_z\Big)`,
+      p: 'Each axle is its own mass rolling between the suspension (springs, shocks, bump stops at 6°) and the tires. Tires push but never pull: when ΔF reaches F_z the light-side tires leave the road, and the gap is T(|θ| − θ_lift) with θ_lift = F_z T/2K_t. When the push eases the axle rolls back and the wheels land on their tire springs. A rollover is a centre of gravity moving past the downwind tires.', live: 'ltr' },
     { h: 'Static rollover threshold', tex: String.raw`\frac{a_y}{g} = \frac{F_z T/2}{g\left[m_s h_s + m_u h_u + \dfrac{m_s^2 g\, h'^2}{K - m_s g h'}\right]}`,
       p: 'The steady cornering acceleration that lifts the weakest axle group, counting the CG moving outward as the body leans.', live: 'srt' },
     { h: 'Steering effort', tex: String.raw`M_{kp} = (t_p + t_c)\,F_{y,steer},\qquad F_{rim} = \frac{M_{kp}}{i_s\,\eta\,(1+k_a)\,r_w}`,
@@ -441,7 +442,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     set('mu', `trailer tire μ = ${fr.peak.toFixed(2)} peak, ${fr.slide.toFixed(2)} sliding; hydroplaning from ${vp.toFixed(0)} mph at ${v.tirePsi} psi${SURFACES[sim.surface].planing ? '' : ' (only on standing water or slush)'}`);
     set('tire', `slip angles ${aux.alpha.map((a) => (a * 180 / Math.PI).toFixed(2)).join(', ')}° (steer → trailer 2)`);
     set('roll', `tractor ${m.tractorRollDeg.toFixed(2)}°, trailer ${m.rollDeg.toFixed(2)}°; fifth-wheel moment ${(Math.abs(aux.Mfw) / 1356).toFixed(1)} of ${(aux.fwCap / 1356).toFixed(1)} kft·lb`);
-    set('ltr', `LTR ${m.ltrAxle.map((l) => l.toFixed(2)).join(', ')}${sim.firstLift ? `; first lift: ${sim.firstLift.axle}` : ''}`);
+    set('ltr', `axle roll ${m.axleRollDeg.map((t) => t.toFixed(2)).join(', ')}°; wheel gap ${m.liftGapIn.map((g) => g.toFixed(1)).join(', ')} in; CG ${Math.round(Math.max(...sim.aux.tipRatio.map(Math.abs)) * 100)}% of the way to the tire edge${sim.peaks.landings ? `; wheels have set back down ${sim.peaks.landings}×` : ''}${sim.firstLift ? `; first lift: ${sim.firstLift.axle}` : ''}`);
     const srt = staticRolloverThreshold(v);
     set('srt', `${srt.g.toFixed(2)} g, ${srt.name.toLowerCase()} first`);
     set('rim', `M<sub>kp</sub> = ${Math.round(Math.abs(aux.kingpinTorque))} N·m → ${Math.abs(m.rimForceLb).toFixed(1)} lb at the rim`);
@@ -458,9 +459,9 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     ['Rig', `Tractor ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb on a ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase with a steer axle and two drive axles; the trailer rides on the fifth wheel and a two-axle tandem. Each of the five axles has its own load, tires, track, suspension and roll centre. Tandem slide, fifth-wheel position and load placement set the axle weights on the scale ticket.`],
     ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time; turbulence adds constant buffeting. Thin air at altitude or in heat pushes less.'],
     ['Tires and road', 'Nine surfaces with peak and sliding grip, speed sensitivity on wet roads, more grip per pound on lightly loaded tires, and hydroplaning that depends on tire pressure. Tires take about 0.75 m of rolling to build force.'],
-    ['Lean and lift', 'Tractor and trailer lean separately on their springs and tires, joined by the fifth wheel. Each axle’s load shifts downwind; once an axle’s upwind wheels lift it stops resisting. A body leaning past 12° is going over.'],
+    ['Lean and lift', 'Tractor and trailer lean on their suspensions, joined by the fifth wheel, and each of the five axles rolls on its own tires. Tires can push but not pull, so a strong enough push lifts an axle’s upwind wheels off the road; when it eases they drop back and bounce on the tires. A body whose centre of gravity passes its downwind tires goes over.'],
     ['Steering', 'The driver steers to keep the rig centred, after a reaction delay, feeling the cab yaw sooner through the seat. Steering-wheel angle is road-wheel angle × 22. Rim pull comes from the tires’ aligning moment through the steering gear and power assist.'],
-    ['Drawn larger', `In the lane view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The 3D view shows true angles unless you tick Lean ×3; lifted wheels are raised by the body’s lean past lift-off, an approximation. The steering-wheel dial shows the true angle.`],
+    ['Drawn larger', `In the lane view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The 3D view shows true angles unless you tick Lean ×3; wheel lift comes straight from each axle’s roll in the model. The steering-wheel dial shows the true angle.`],
     ['3D forces', 'Arrows are drawn from the model each frame at one scale (1 m = 2 kN): wind force at each body’s centre of pressure, each axle’s tire side force at the ground, drive-tire pull, and the force the fifth wheel passes between trailer and tractor. Arcs on the ground fill as each axle uses its grip.'],
     ['Left out', 'Cargo shifting and tank slosh, frame twist, braking, hills and curves, other traffic, and wind shadows from cuts and overpasses. Many parameters are typical values, not measurements of one specific truck.'],
   ];

@@ -97,7 +97,7 @@ h3{font-size:18px;margin:0 0 6px;font-weight:800}
 .ticket thead th:first-child{text-align:left}
 .ticket tr.over th,.ticket tr.over td{color:var(--danger);font-weight:800}
 .warnt{color:var(--danger)}
-#charts{height:300px}
+#charts{height:360px}
 .mathband .lede{max-width:65ch;color:var(--muted);margin:0 0 8px}
 .eqs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:8px 40px}
 .eq{padding:12px 0;border-top:1px solid var(--rule)}

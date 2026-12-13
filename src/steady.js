@@ -9,7 +9,7 @@ import { evaluate, aeroBodies, prepare, NSTATE, STEER_RATIO } from './dynamics.j
 import { heightFactor, windVector } from './wind.js';
 import { mphToMs, DEG } from './units.js';
 
-const N = 6; // unknowns: psi1, psi2, delta, phi1, phi2, Fdrive/1e4
+const N = 11; // unknowns: psi1, psi2, delta, phi1, phi2, Fdrive/1e4, and the five axle roll angles
 
 function setup(inputs) {
   const veh = buildVehicle(inputs);
@@ -34,6 +34,7 @@ function stateFor(S, x) {
   s[4] = -T.hitch * Math.sin(p1) - R.hitch * Math.sin(p2);
   s[6] = S.U; s[9] = S.U;
   s[12] = f1; s[14] = f2;
+  for (let k = 0; k < 5; k++) s[21 + k] = x[6 + k];
   // relaxed slip angles equal the kinematic ones in steady state
   const A = S.veh.axles;
   for (let i = 0; i < 5; i++) {
@@ -51,7 +52,7 @@ function residual(S, x, windMs) {
   const { ds, aux } = evaluate(s, ctx);
   // world lateral accel (tractor; hitch makes the trailer's equal), both yaw accels,
   // both roll accels, and longitudinal accel.
-  return { r: [ds[7], ds[8], ds[11], ds[13], ds[15], ds[6]], aux };
+  return { r: [ds[7], ds[8], ds[11], ds[13], ds[15], ds[6], ds[26], ds[27], ds[28], ds[29], ds[30]], aux };
 }
 
 function solveAt(S, windMs, x0) {
@@ -71,7 +72,7 @@ function solveAt(S, windMs, x0) {
     const dx = gauss(J, r.map((v) => -v));
     if (!dx) return null;
     // damped step: keep angle updates small so Newton stays in the basin
-    const big = Math.max(...dx.slice(0, 5).map(Math.abs));
+    const big = Math.max(...dx.slice(0, 5).map(Math.abs), ...dx.slice(6).map(Math.abs));
     const k = big > 0.05 ? 0.05 / big : 1;
     x = x.map((v, i) => v + k * dx[i]);
   }
@@ -96,7 +97,7 @@ function gauss(A, b) {
 
 // Continuation from calm up to the target wind keeps Newton on the physical branch.
 function solveFrom(S, windMs, steps = 8) {
-  let x = [0, 0, 0, 0, 0, 0];
+  let x = new Array(N).fill(0);
   for (let k = 1; k <= steps; k++) {
     x = solveAt(S, windMs * k / steps, x);
     if (!x) return null;
@@ -110,7 +111,7 @@ function summarise(S, x, windMs) {
   const maxLtr = Math.max(...ltr);
   const maxUse = Math.max(...aux.use);
   return {
-    ok: maxLtr < 1 && maxUse < 1,
+    ok: !aux.lifted.some(Boolean) && maxUse < 1,
     roadWheelDeg: x[2] / DEG,
     handWheelDeg: x[2] * STEER_RATIO / DEG,
     wheelsToRoadDeg: (x[0] + x[2]) / DEG,

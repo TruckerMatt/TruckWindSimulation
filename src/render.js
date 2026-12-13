@@ -202,9 +202,12 @@ export function drawRear(canvas, sim, pal, tip) {
     const p = tip ? rot(l, z, tip * Math.sign(pivotL), pivotL, 0) : { l, z };
     return toScreen(p.l, p.z);
   };
-  // wheels (duals)
+  // wheels (duals); a lifted side is raised by the model's wheel gap, drawn at the lean scale
+  const gapT = Math.max(sim.aux.gap[3], sim.aux.gap[4]) * LEAN_DRAW_X;
+  const lightSide = sim.aux.ltr[3] + sim.aux.ltr[4] >= 0 ? -1 : 1;
   for (const side of [1, -1]) {
-    const pts = [[side * (half + 0.3), 0], [side * (half - 0.3), 0], [side * (half - 0.3), 1.0], [side * (half + 0.3), 1.0]].map(([l, z]) => wheelPt(l, z));
+    const up = side === lightSide ? Math.min(1.2, gapT) : 0;
+    const pts = [[side * (half + 0.3), up], [side * (half - 0.3), up], [side * (half - 0.3), 1.0 + up], [side * (half + 0.3), 1.0 + up]].map(([l, z]) => wheelPt(l, z));
     ctx.fillStyle = pal.tire; ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.fill();
   }
   // box
@@ -263,6 +266,7 @@ export function drawCharts(canvas, hist, pal) {
   ctx.clearRect(0, 0, w, h);
   const rows = [
     { key: 'ltr', label: 'Tip-over (100% = wheels lift)', min: 0, max: 1.2, cap: true, lines: [{ v: 1, c: pal.danger }, { v: 0.6, c: pal.caution }], fmt: (v) => `${Math.round(v * 100)}%` },
+    { key: 'gap', label: 'Highest wheel off the road (in)', min: 0, max: 12, lines: [], fmt: (v) => `${v.toFixed(1)} in` },
     { key: 'use', label: 'Tire grip used', min: 0, max: 1.05, lines: [{ v: 1, c: pal.danger }, { v: 0.7, c: pal.caution }], fmt: (v) => `${Math.round(v * 100)}%` },
     { key: 'lane', label: 'Farthest corner from lane centre (ft, + = left)', min: -12, max: 12, lines: [{ v: LANE_HALF / 0.3048, c: pal.caution }, { v: -LANE_HALF / 0.3048, c: pal.caution }, { v: 0, c: pal.rule }], fmt: (v) => `${v.toFixed(1)} ft` },
     { key: 'hw', label: 'Steering wheel (degrees, + = left; dashed = steady hold)', min: -30, max: 30, lines: [{ v: 0, c: pal.rule }, ...(hist.steady != null ? [{ v: hist.steady, c: pal.accent }] : [])], fmt: (v) => `${v.toFixed(0)}°` },

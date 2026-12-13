@@ -8,11 +8,17 @@
 // Roll: tractor and trailer sprung masses each roll about their own roll axis, coupled by the
 // fifth wheel's roll stiffness (limited by kingpin load × plate half-width):
 //     I_x φ̈ = m_s g h′ sin φ − m_s a_y h′ + F_aero (h_cp − h_r) + F_hitch (h_fw − h_r)
-//              − Σ_axles (K_i φ + C_i φ̇) ∓ M_fw
-// Each of the five axles carries a lateral load transfer
-//     ΔM_i = K_i φ + C_i φ̇ + (m_u a_y − F_y,i) h_rc,i − m_u a_y h_u ,   LTR_i = 2ΔM_i / (F_z,i T_i)
-// When |LTR_i| reaches 1 the inner wheels lift: the axle cannot supply more restoring moment,
-// so the excess is removed from the suspension moment and roll can diverge (rollover).
+//              − Σ_axles M_s,k ∓ M_fw
+// Each of the five axles is its own unsprung body that rolls (angle θ_k) between the
+// suspension and the tires:
+//     M_s,k = K_s (φ − θ_k) + C_s (φ̇ − θ̇_k) [+ bump stops past 6°]   suspension, body ↔ axle
+//     ΔF_k  = clamp((2/T)(K_t θ_k + C_t θ̇_k), −F_z, F_z)            tire pair, push only
+//     I_u θ̈_k = −ΔF_k T/2 + (m_u a_y − F_y,k) h_rc − m_u a_y h_u + m_u g h_u θ_k + M_s,k
+// Tire loads are F_z/2 ± ΔF/2. When ΔF reaches F_z the light-side tires carry nothing and
+// leave the road: the wheel gap is T(|θ| − θ_lift), θ_lift = F_z T / (2 K_t). The axle can then
+// resist no more roll; if the overturning moment drops, the axle rolls back and the wheels
+// land on their tire springs (wheel hop ≈ 8–10 Hz, damped mainly by the shock absorbers).
+// A rollover is a body leaning past the point of no return (checked in simulation.js).
 // Tires: per side of each axle, brush model with peak/slide friction from environment.js,
 // load-dependent cornering stiffness, friction ellipse on drive axles, and first-order
 // relaxation of slip angle (relaxation length σ).
@@ -22,8 +28,14 @@ import { apparentWind, aeroForces } from './aero.js';
 import { tireFriction } from './environment.js';
 
 export const IDX = { x1: 0, y1: 1, psi1: 2, x2: 3, y2: 4, psi2: 5,
-  vx1: 6, vy1: 7, r1: 8, vx2: 9, vy2: 10, r2: 11, phi1: 12, phi1d: 13, phi2: 14, phi2d: 15, alpha0: 16 };
-export const NSTATE = 21;
+  vx1: 6, vy1: 7, r1: 8, vx2: 9, vy2: 10, r2: 11, phi1: 12, phi1d: 13, phi2: 14, phi2d: 15, alpha0: 16,
+  theta0: 21, thetad0: 26 };
+export const NSTATE = 31;
+const SUSP_DAMP_TAU = 0.1;   // s: shock-absorber roll damping C_s = τ K_s, estimate
+const TIRE_ZETA = 0.05;      // tire's own damping ratio in axle roll, estimate
+const UNSPRUNG_H = 0.52;     // m, axle centre height
+const BUMP_STOP = 6 * Math.PI / 180;   // body-to-axle roll travel before the bump stops, estimate
+const BUMP_GAIN = 8;                   // bump-stop stiffness as a multiple of the spring rate
 
 const BAUMGARTE_W = 20;      // rad/s
 const ROLLING_RES = 0.006;   // low-rolling-resistance truck tires, ~0.005–0.007
@@ -62,6 +74,10 @@ export function prepare(veh) {
     Ix: [T.rollInertiaCg + T.sprungMass * hp1 * hp1, R.rollInertiaCg + R.sprungMass * hp2 * hp2],
     ms: [T.sprungMass, R.sprungMass], m: [T.mass, R.mass],
     tandemShare: R.hitch / R.wheelbase,
+    // axle roll inertia about the ground line: wheels at the ends dominate
+    Iu: A.map((a) => a.unsprung * ((0.42 * a.track) ** 2 + UNSPRUNG_H ** 2)),
+    Cs: A.map((a) => SUSP_DAMP_TAU * a.suspRoll),
+    Ct: A.map((a) => 2 * TIRE_ZETA * Math.sqrt(a.tireRoll * a.unsprung * ((0.42 * a.track) ** 2 + UNSPRUNG_H ** 2))),
   };
 }
 
@@ -108,25 +124,18 @@ export function evaluate(s, ctx) {
   // ---- drive force split over the two drive axles (traction-limited)
   const FxD = ctx.Fdrive / 2;
 
-  // ---- lateral accelerations from the previous pass are needed for load transfer; we
-  //      iterate tire forces twice: first with suspension-only transfer, then full.
-  const suspM = AX.map((a) => a.K * phi[a.body] + a.C * phid[a.body]);
-  let dM = suspM.slice();
-  let tires = tireForces(dM);
-  // second pass with full transfer (roll-centre lateral force term), unsprung inertia
-  // approximated by the axle's share of the body's lateral acceleration from pass 1
-  dM = AX.map((a, i) => suspM[i] - tires.Fy[i] * a.rollCentre);
-  tires = tireForces(dM);
+  // ---- tire pair load difference from each axle's own roll (tires push, never pull)
+  const theta = AX.map((_, i) => s[21 + i]), thetad = AX.map((_, i) => s[26 + i]);
+  const dFraw = AX.map((a, i) => (2 / a.track) * (a.tireRoll * theta[i] + pre.Ct[i] * thetad[i]));
+  const dF = dFraw.map((d, i) => Math.max(-Fz[i], Math.min(Fz[i], d)));
+  const tires = tireForces();
 
-  function tireForces(moments) {
+  function tireForces() {
     const Fy = [], Fxt = [], use = [], cap = [], slid = [], hyd = [], ltr = [], fzSide = [], mz = [];
     for (let i = 0; i < 5; i++) {
       const a = AX[i];
-      const mcap = Fz[i] * a.track / 2;
-      const l = mcap > 1 ? moments[i] / mcap : Math.sign(moments[i]) * 9;
-      ltr.push(l);
-      const lc = Math.max(-1, Math.min(1, l));
-      const sides = [Fz[i] / 2 * (1 + lc), Fz[i] / 2 * (1 - lc)];   // left(+y), right
+      ltr.push(Fz[i] > 1 ? dFraw[i] / Fz[i] : Math.sign(dFraw[i]) * 9);
+      const sides = [(Fz[i] + dF[i]) / 2, (Fz[i] - dF[i]) / 2];   // left(+y), right
       const nSide = a.tires / 2;
       let fy = 0, fxAx = 0, capAx = 0, peakAx = 0, mzAx = 0, hp = false, sliding = false;
       for (const fs of sides) {
@@ -202,17 +211,20 @@ export function evaluate(s, ctx) {
   const ayb = [-s1 * ax1 + c1 * ay1, -s2 * ax2 + c2 * ay2];
   const hitchY = [-s1 * lx + c1 * ly, -(-s2 * lx + c2 * ly)];   // lateral hitch force on each body
 
-  // ---- per-axle load transfer with unsprung inertia; lift saturation
-  const ltr = [], lifted = [], suspEff = [];
+  // ---- axle roll: suspension moment from the body, tire pair moment, roll-centre jacking
+  const ltr = tires.ltr, lifted = [], gap = [], Ms = [], thetaAcc = [];
   for (let i = 0; i < 5; i++) {
-    const a = AX[i], b = a.body;
-    const mu = a.unsprung;
-    const M = suspM[i] + (mu * ayb[b] - tires.Fy[i]) * a.rollCentre - mu * ayb[b] * 0.52;
-    const mcap = Fz[i] * a.track / 2;
-    ltr.push(mcap > 1 ? M / mcap : Math.sign(M) * 9);
-    const excess = Math.abs(M) - mcap;
-    lifted.push(excess > 0);
-    suspEff.push(excess > 0 ? suspM[i] - Math.sign(M) * excess : suspM[i]);
+    const a = AX[i], b = a.body, mu = a.unsprung;
+    const rel = phi[b] - theta[i];
+    const bump = Math.abs(rel) > BUMP_STOP ? BUMP_GAIN * a.suspRoll * (rel - Math.sign(rel) * BUMP_STOP) : 0;
+    Ms.push(a.suspRoll * rel + bump + pre.Cs[i] * (phid[b] - thetad[i]));
+    const isLifted = Math.abs(dFraw[i]) >= Fz[i];
+    lifted.push(isLifted);
+    const thLift = Fz[i] * a.track / (2 * a.tireRoll);
+    gap.push(isLifted ? Math.max(0, a.track * (Math.abs(theta[i]) - thLift)) : 0);
+    const M = -dF[i] * a.track / 2 + (mu * ayb[b] - tires.Fy[i]) * a.rollCentre
+      - mu * ayb[b] * UNSPRUNG_H + mu * G * UNSPRUNG_H * Math.sin(theta[i]) + Ms[i];
+    thetaAcc.push(M / pre.Iu[i]);
   }
 
   // ---- roll equations
@@ -223,9 +235,17 @@ export function evaluate(s, ctx) {
   const phiAcc = [0, 1].map((b) => {
     let M = pre.ms[b] * G * pre.hp[b] * Math.sin(phi[b]) - pre.ms[b] * ayb[b] * pre.hp[b]
       + aero[b].Fy * (cp[b] - pre.hr[b]) + hitchY[b] * (fwH - pre.hr[b]);
-    for (let i = 0; i < 5; i++) if (AX[i].body === b) M -= suspEff[i];
+    for (let i = 0; i < 5; i++) if (AX[i].body === b) M -= Ms[i];
     M += b === 0 ? -Mfw : Mfw;
     return M / pre.Ix[b];
+  });
+
+  // ---- how far each body's CG has moved toward the downwind tire edge (1 = over the edge)
+  const tipRatio = [0, 1].map((b) => {
+    const ax = AX.map((a, i) => i).filter((i) => AX[i].body === b);
+    const th = ax.reduce((acc, i) => acc + theta[i], 0) / ax.length;
+    const half = Math.max(...ax.map((i) => AX[i].track)) / 2 + 0.15;   // outer edge of the duals
+    return (pre.hr[b] * Math.sin(th) + pre.hp[b] * Math.sin(phi[b])) / half;
   });
 
   // ---- tire relaxation: dα/dt = (|u|/σ)(α_kin − α)
@@ -237,10 +257,10 @@ export function evaluate(s, ctx) {
   const driverTorque = manual / (1 + POWER_ASSIST);
 
   const ds = [s[6], s[7], r[0], s[9], s[10], r[1], ax1, ay1, al1, ax2, ay2, al2,
-    phid[0], phiAcc[0], phid[1], phiAcc[1], ...alphaDot];
+    phid[0], phiAcc[0], phid[1], phiAcc[1], ...alphaDot, ...thetad, ...thetaAcc];
   const aux = {
     u1: u[0], v1: v[0], u2: u[1], ay1b: ayb[0], ay2b: ayb[1],
-    Fz, Fy: tires.Fy, FxTire: tires.Fx, xcp: [A1.xcp, A2.xcp], use: tires.use, sliding: tires.sliding, cap: tires.cap, ltr, lifted, alpha, alphaKin,
+    Fz, Fy: tires.Fy, FxTire: tires.Fx, xcp: [A1.xcp, A2.xcp], use: tires.use, sliding: tires.sliding, cap: tires.cap, ltr, lifted, gap, theta, tipRatio, alpha, alphaKin,
     hydroplaning: tires.hyd.some(Boolean), kingpinTorque, driverTorque, rimForce: driverTorque / RIM_RADIUS,
     sideForce1: A1.Fy, sideForce2: A2.Fy, beta2: ra2.beta, apparent2: ra2.speed, q2: A2.q,
     lift: A1.lift + A2.lift, hitchForce: { x: lx, y: ly }, Mfw, fwCap,

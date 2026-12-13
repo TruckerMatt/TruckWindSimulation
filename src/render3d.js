@@ -266,7 +266,7 @@ export class ChaseView {
       });
       const axleBar = box(ax, -0.08, 0.08, WHEEL_R - 0.08, WHEEL_R + 0.08, a.track - 0.3, dark);
       void axleBar; void i;
-      return { sides };
+      return { sides, group: ax };
     });
     this.rig = { root1: b1.root, root2: b2.root, b: [b1, b2], axles, dispose: disp };
   }
@@ -380,14 +380,14 @@ export class ChaseView {
       b.tip.rotation.x = -ltrSign * tip;
       b.roll.rotation.x = -phi * this.leanX;
     });
+    // Each axle rolls by its own angle θ (from the model). With the light-side tires off the
+    // road it pivots about the loaded tires, so its centre rises.
     veh.axles.forEach((a, i) => {
-      const ax = this.rig.axles[i], phi = a.body === 0 ? s[12] : s[14];
-      const lifted = aux.lifted[i];
-      const lightSide = aux.ltr[i] >= 0 ? 1 : 0;     // index into sides [left(+y), right(−y)]
-      ax.sides.forEach((sd, j) => {
-        sd.sg.position.y = lifted && j === lightSide ? 0.06 + a.track * Math.max(0, Math.abs(phi) - 0.03) * this.leanX : 0;
-        if (i === 0) sd.steerG.rotation.y = sim.delta;
-      });
+      const ax = this.rig.axles[i], th = aux.theta[i] * this.leanX;
+      const thLift = aux.Fz[i] * a.track / (2 * a.tireRoll);
+      ax.group.rotation.x = -th;
+      ax.group.position.y = aux.lifted[i] ? (a.track / 2) * Math.max(0, Math.abs(aux.theta[i]) - thLift) * this.leanX : 0;
+      if (i === 0) ax.sides.forEach((sd) => { sd.steerG.rotation.y = sim.delta; });
     });
 
     // ---- force overlay
