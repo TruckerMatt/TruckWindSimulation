@@ -22,7 +22,9 @@ export class Simulation {
     this.mu = ROAD_MU[inputs.road] ?? ROAD_MU.dry;
     this.U = mphToMs(Math.max(1, inputs.speedMph));
     this.rng = makeRng(seed);
-    this.wind = new WindField(inputs, this.rng, this.U);
+    // Random gusts and turbulence start when the visible run starts, so a warm-up
+    // failure means the steady wind alone was too much.
+    this.wind = new WindField(inputs, this.rng, this.U, { gustStart: warmup });
     const exp = inputs.exposure ?? 'open';
     this.hf = { tractor: heightFactor(this.veh.tractor.cpHeight, exp),
       trailer: heightFactor(this.veh.trailer.cpHeight, exp) };

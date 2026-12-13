@@ -64,3 +64,18 @@ test('wind speed never negative', () => {
     turbulence: 0.6 }, makeRng(3), 25);
   for (let t = 0; t < 60; t += 0.05) assert.ok(wf.sample(t).speed >= 0);
 });
+
+test('wind never exceeds the gust setting, even with overlapping gusts and turbulence', () => {
+  const wf = new WindField({ windMph: 40, gustMph: 60, windDirDeg: 90, gustsPerMin: 8,
+    turbulence: 0.3 }, makeRng(5), 29);
+  let peak = 0;
+  for (let t = 0; t < 600; t += 0.05) peak = Math.max(peak, wf.sample(t).speed);
+  assert.ok(peak <= mphToMs(60) + 1e-6, `peak ${peak} vs ${mphToMs(60)}`);
+  assert.ok(peak > mphToMs(55), 'gusts should still reach near the setting');
+});
+
+test('no random gusts or turbulence before gustStart', () => {
+  const wf = new WindField({ windMph: 40, gustMph: 60, windDirDeg: 90, gustsPerMin: 12,
+    turbulence: 0.3 }, makeRng(5), 29, { gustStart: 30 });
+  for (let t = 15; t < 30; t += 0.05) close(wf.sample(t).speed, mphToMs(40), 1e-6);
+});

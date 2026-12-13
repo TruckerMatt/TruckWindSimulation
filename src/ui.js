@@ -134,8 +134,8 @@ import { msToMph, kgToLb, mToFt, DEG } from './units.js';
 
   function showFailure() {
     const f = sim.failure;
-    $('bannerMsg').textContent = f.duringWarmup
-      ? `${f.message} It happened while the wind was still building, before any extra gusts.`
+    $('bannerMsg').textContent = f.duringWarmup && f.type !== 'numerical'
+      ? `${f.message} The steady wind alone was too much, before any gusts arrived.`
       : `${f.message} (${(f.t - sim.tStart).toFixed(1)} s)`;
     $('banner').hidden = false;
   }

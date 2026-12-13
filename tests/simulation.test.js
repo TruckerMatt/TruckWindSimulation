@@ -78,3 +78,11 @@ test('runScenario summarises a run', () => {
   assert.ok(r.worstLtr >= 0 && r.worstLtr < 1);
   assert.ok(r.worstTireUse >= 0 && r.worstTireUse < 1);
 });
+
+test('default gusty preset never fails during warm-up (steady wind alone is survivable)', () => {
+  const inp = { ...defaultInputs(), cargoLb: 0, speedMph: 65, windMph: 40, gustMph: 60, gustsPerMin: 6, turbulence: 0.2 };
+  for (let seed = 1; seed <= 10; seed++) {
+    const sim = new Simulation(inp, seed);
+    assert.equal(sim.failure, null, `seed ${seed}: ${sim.failure?.message}`);
+  }
+});
