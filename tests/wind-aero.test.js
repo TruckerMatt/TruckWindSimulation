@@ -87,3 +87,11 @@ test('gust rise time sets gust length: peak arrives after the rise time', () => 
   close(f.sample(30 + 0.4).gust, mphToMs(20), 0.6);
   assert.ok(f.sample(30 + 0.85).gust < 0.05);
 });
+
+test('centre of pressure mirrors to the rear half for rear-quarter wind', () => {
+  const body = { sideArea: 40, frontalArea: 10, planArea: 40, length: 16, frontX: 8 };
+  const fwd = aeroForces(body, { speed: 20, beta: 30 * DEG });
+  const aft = aeroForces(body, { speed: 20, beta: 150 * DEG });
+  assert.ok(fwd.xcp > 0 && aft.xcp < 0);
+  close(fwd.xcp, -aft.xcp, 1e-9);
+});

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, createRiskMapJob, cellInputs } from '../src/riskmap.js';
+import { classify, reason, createRiskMapJob, cellInputs } from '../src/riskmap.js';
 import { defaultInputs } from '../src/vehicle-config.js';
 
 test('classification thresholds', () => {
@@ -10,6 +10,9 @@ test('classification thresholds', () => {
   assert.equal(classify({ ...ok, worstTireUse: 0.75 }), 'caution');
   assert.equal(classify({ ...ok, laneDeparted: true }), 'caution');
   assert.equal(classify({ ...ok, failure: { type: 'rollover' } }), 'danger');
+  assert.equal(classify({ ...ok, peakHandWheelDeg: 20 }), 'caution');
+  assert.equal(reason({ ...ok, peakHandWheelDeg: 20 }), 'steering');
+  assert.equal(reason(ok), '');
 });
 
 test('cell inputs keep the user gust ratio', () => {

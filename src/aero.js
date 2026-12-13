@@ -33,7 +33,11 @@ export function aeroForces(body, ra) {
   const Fy = q * body.sideArea * (body.csFactor ?? 1) * sideForceCoef(b) * Math.sign(b);
   const Fx = -q * body.frontalArea * CD0 * (1 + 2 * sb) * Math.cos(b);
   const lift = q * (body.planArea ?? body.length * body.width) * CL90 * sb * sb;
-  // Centre of pressure moves from ~0.35 length at small yaw toward mid-length at 90 deg.
-  const xcp = body.frontX - body.length * (0.35 + 0.15 * sb);
+  // Centre of pressure moves from ~0.35 length (from the leading end) at small yaw toward
+  // mid-length at 90 deg. With wind from a rear quarter the leading end is the back.
+  const frac = 0.35 + 0.15 * sb;
+  const xcp = Math.abs(b) <= Math.PI / 2
+    ? body.frontX - body.length * frac
+    : body.frontX - body.length * (1 - frac);
   return { Fx, Fy, Mz: xcp * Fy, lift, q, xcp };
 }
