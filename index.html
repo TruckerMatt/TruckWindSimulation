@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck crosswind simulator</title>
+<meta name="claude:search" content="Interactive physics simulator of a tractor-semitrailer driving in crosswind and gusts. Sliders set truck speed, wind, gusts, trailer type, cargo, road surface and driver reaction; a top-down highway view, rear view, gauges and strip charts show rollover, tire-slide and lane-drift margins. A speed-versus-wind risk map marks safe, caution and danger zones.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band sign">
+  <div class="wrap head">
+    <h1>Truck crosswind simulator</h1>
+    <p id="status" class="status" aria-live="polite">Starting…</p>
+  </div>
+</header>
+
+<main class="band">
+  <div class="wrap grid">
+    <section class="views" aria-label="Simulation views">
+      <div class="stage">
+        <canvas id="top" aria-label="Top-down view of the rig in its lane"></canvas>
+        <div id="banner" class="banner" hidden>
+          <p id="bannerMsg"></p>
+          <button id="bannerRestart" type="button">Restart</button>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="play" type="button">Pause</button>
+        <button id="restart" type="button">Restart</button>
+        <button id="gust" type="button">Gust now</button>
+        <label class="inline">Time
+          <select id="timescale">
+            <option value="0.5">½×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+          </select>
+        </label>
+        <span id="clock" class="clock">0.0 s</span>
+      </div>
+      <div class="pair">
+        <div class="rear">
+          <canvas id="rear" aria-label="Rear view of the trailer leaning in the wind"></canvas>
+          <p class="note">Looking from behind. Lean drawn 4× actual.</p>
+        </div>
+        <div class="gauges" id="gauges"></div>
+      </div>
+      <div class="readouts" id="readouts"></div>
+      <canvas id="charts" aria-label="Last 30 seconds of tip-over, grip and lane position"></canvas>
+    </section>
+
+    <aside class="controls" aria-label="Controls">
+      <div class="presets">
+        <label for="preset">Scenario</label>
+        <select id="preset"></select>
+      </div>
+      <div id="sliders"></div>
+    </aside>
+  </div>
+</main>
+
+<section class="band map" aria-label="Risk map">
+  <div class="wrap mapgrid">
+    <div>
+      <h2>Where it gets dangerous</h2>
+      <p>Each square is a short run of this rig, on this road, with this driver: steady wind, then one full gust. Gusts scale with the wind using your gust-to-wind ratio. Tap a square to drive it.</p>
+      <ul class="key">
+        <li><i class="k safe"></i>Safe: tip-over under 60%, grip under 70%, stays in lane</li>
+        <li><i class="k caution"></i>Caution: close to a limit or over a lane line</li>
+        <li><i class="k danger"></i>Danger: rollover, jackknife, trailer swing or blown off the road (letter says which)</li>
+      </ul>
+      <p id="mapStatus" class="note">Computing…</p>
+    </div>
+    <canvas id="map" aria-label="Risk map of truck speed against wind speed"></canvas>
+  </div>
+</section>
+
+<section class="band model" aria-label="How the model works">
+  <div class="wrap">
+    <h2>What's under the hood</h2>
+    <div class="cols" id="model"></div>
+    <p class="note">This is a personal physics experiment, not a safety tool. Real rigs, loads and roads vary; when authorities restrict high-profile vehicles, follow them.</p>
+  </div>
+</section>
+
+<script type="module" src="src/ui.js"></script>
+</body>
+</html>
