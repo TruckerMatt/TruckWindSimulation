@@ -49,7 +49,7 @@ export function defaultInputs() {
     speedMph: 60, windMph: 35, gustMph: 50, windDirDeg: 90,
     gustsPerMin: 3, turbulence: 0.15,
     trailerType: 'dryvan', cargoLb: 0, cargoCgFt: 4,
-    road: 'dry', exposure: 'open', reactionS: 1.0,
+    road: 'dry', exposure: 'open', reactionS: 0.6,
   };
 }
 

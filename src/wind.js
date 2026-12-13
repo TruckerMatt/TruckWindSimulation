@@ -21,6 +21,7 @@ export function windVector(speed, dirDeg) {
 
 const STEP = 0.05;           // internal update interval, s
 const TURB_LENGTH = 40;      // m, turbulence length scale near the ground
+export const RAMP_S = 15;    // s, wind eases in at start so the rig begins already settled in it
 
 export class WindField {
   constructor(inputs, rng, vehicleSpeed = 25) {
@@ -83,8 +84,9 @@ export class WindField {
     // Recompute gust exactly at t (smooth), blend turbulence linearly.
     const f = STEP > 0 ? 1 - (this.t - t) / STEP : 1;
     const g = this._gustAt(t);
-    const along = Math.max(0, this.mean + this.u + g);
-    const speed = Math.hypot(along, this.v);
+    const ramp = t >= RAMP_S ? 1 : 0.5 * (1 - Math.cos(Math.PI * Math.max(0, t) / RAMP_S));
+    const along = Math.max(0, ramp * (this.mean + this.u) + g);
+    const speed = Math.hypot(along, ramp * this.v);
     const dir = this.prev.dirDeg + (this.cur.dirDeg - this.prev.dirDeg) * Math.min(1, Math.max(0, f));
     return { speed, dirDeg: dir, gust: g };
   }

@@ -45,9 +45,9 @@ test('side force coefficient shape', () => {
 test('triggered gust peaks within 5% of gust speed', () => {
   const wf = new WindField({ windMph: 30, gustMph: 55, windDirDeg: 90, gustsPerMin: 0,
     turbulence: 0 }, makeRng(1), 25);
-  wf.triggerGust(1);
+  wf.triggerGust(16);
   let peak = 0;
-  for (let t = 0; t < 12; t += 0.01) peak = Math.max(peak, wf.sample(t).speed);
+  for (let t = 0; t < 24; t += 0.01) peak = Math.max(peak, wf.sample(t).speed);
   close(peak, mphToMs(55), 0.05 * mphToMs(55));
 });
 
