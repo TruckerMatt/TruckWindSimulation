@@ -4,7 +4,7 @@ import { Simulation, runScenario } from '../src/simulation.js';
 import { defaultInputs } from '../src/vehicle-config.js';
 import { msToMph } from '../src/units.js';
 
-const steady = (over) => ({ ...defaultInputs(), gustsPerMin: 0, turbulence: 0, ...over,
+const steady = (over) => ({ ...defaultInputs(), gustsPerMin: 0, turbulence: 0, crossSlopePct: 0, ...over,
   gustMph: over.gustMph ?? over.windMph ?? 0 });
 
 function run(inputs, seconds, seed = 1) {
@@ -153,7 +153,7 @@ test('drive traction: delivered force never falls as more is asked for (one fric
 });
 
 test('black ice, loaded van: drive tires let go first and it is called a jackknife', () => {
-  const sim = new Simulation({ ...defaultInputs(), road: 'blackIce', cargoLb: 40000, windMph: 25, gustMph: 37 }, 1);
+  const sim = new Simulation({ ...defaultInputs(), road: 'blackIce', cargoLb: 40000, windMph: 25, gustMph: 37, crossSlopePct: 0 }, 1);
   while (sim.elapsed < 60 && !sim.failure) sim.step();
   assert.equal(sim.failure?.type, 'jackknife');
   assert.match(sim.firstSlide.axle, /Drive/);

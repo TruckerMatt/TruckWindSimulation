@@ -25,8 +25,12 @@ export const ROAD_MU = { dry: 0.8, wet: 0.5, snow: 0.3, ice: 0.1 };
 
 const IN = 0.0254;
 
-// ---- tractor: typical 6x4 sleeper, unloaded ~19,000 lb (11,000 steer / 8,000 drives)
+// ---- tractors. A typical 6x4 sleeper, unloaded ~19,000 lb (11,000 steer / 8,000 drives),
+// pulls singles and Rocky Mountain doubles; doubles and triples usually run behind a 4x2
+// day cab, ~15,000 lb on a short wheelbase with one 20,000 lb drive axle (the 5-axle
+// "2S1-2" doubles). Day-cab figures are typical spec-sheet values, estimate.
 export const TRACTOR = {
+  label: '6x4 sleeper', driveAxles: 2,
   mass: 8600,
   wheelbase: 5.8,            // steer axle to drive tandem centre (228 in)
   steerShare: 5000 / 8600,   // static share of tractor weight on the steer axle
@@ -36,7 +40,27 @@ export const TRACTOR = {
   sideArea: 10.0, cpHeight: 1.9, frontalArea: 10.0,
   length: 6.6, width: 2.59,
   fifthWheelHeight: 1.22,    // 48 in coupling height
+  sleeper: true,
 };
+export const DAYCAB_4X2 = {
+  label: '4x2 day cab', driveAxles: 1,
+  mass: 6900,                // ~15,200 lb
+  wheelbase: 4.32,           // 170 in
+  steerShare: 4250 / 6900,   // ~9,400 lb steer / 5,800 lb drive
+  driveSpread: 0,
+  yawInertia: 20000,         // kg m^2, scaled from the 6x4, estimate
+  sprungCgHeight: 1.2,
+  sideArea: 7.5, cpHeight: 1.85, frontalArea: 10.0,
+  length: 5.4, width: 2.59,
+  fifthWheelHeight: 1.22,
+  sleeper: false,
+};
+export const TRACTORS = { sleeper6x4: TRACTOR, daycab4x2: DAYCAB_4X2 };
+
+// Trailer side skirts close the underbody to a crosswind: side force about 10% higher, the
+// rolling moment similar (uncertain), drag at small yaw 4–7% lower (CFD, SAE 2023-01-0919;
+// Ngo et al., UniSQ). Applied to box trailers only.
+export const SKIRTS = { sideForce: 1.10, drag: 0.94 };
 
 // ---- axle hardware (per axle)
 export const AXLE_HW = {
@@ -94,7 +118,8 @@ export function defaultInputs() {
   return {
     speedMph: 60, windMph: 35, gustMph: 50, windDirDeg: 90,
     gustsPerMin: 3, gustRiseS: 2.5, turbulence: 0.15,
-    combo: 'single', rearLoadPct: 100,
+    combo: 'single', rearLoadPct: 100, tractorType: 'auto', skirts: 'none',
+    crossSlopePct: 2, curve: 'straight', curveRadiusFt: 2000, shelter: 'none',
     trailerType: 'dryvan', cargoLb: 0, cargoCgFt: 4, cargoPosFt: null,
     tandemFt: null, fifthWheelIn: 12,
     road: 'dry', exposure: 'open', reactionS: 0.6,
@@ -105,8 +130,9 @@ export function defaultInputs() {
 // Trailers used in multi-trailer combinations (vans only). A 28 ft "pup" has one axle
 // near the rear and a pintle hook on its tail for the next dolly.
 export const COMBO_TRAILERS = {
-  pup28: { label: '28 ft pup van', length: 8.69, tare: 4500, floorH: 1.17, topH: 4.11,
-    kingpinFromFront: 0.9, tandemFt: [21.5, 21.5, 21.5], axles: 1, spread: 0, tareCgFromKingpin: 4.0,
+  // ~6,950 lb: aluminium 28 ft pups weigh about 6,000–7,500 lb empty
+  pup28: { label: '28 ft pup van', length: 8.69, tare: 3150, floorH: 1.17, topH: 4.11,
+    kingpinFromFront: 0.9, tandemFt: [21.5, 21.5, 21.5], axles: 1, spread: 0, tareCgFromKingpin: 3.9,
     tareSprungCgH: 1.7, csFactor: 1.0, capacityKg: 11300 },
   van48: { label: '48 ft dry van', length: 14.63, tare: 6300, floorH: 1.22, topH: 4.11,
     kingpinFromFront: 0.9, tandemFt: [28, 38, 36], spread: 49 * IN, tareCgFromKingpin: 6.8,
@@ -122,10 +148,10 @@ const PINTLE_OVERHANG = 0.3;   // m behind the trailer's rear wall
 const PINTLE_HEIGHT = 0.9;     // m
 
 export const COMBOS = {
-  single: { label: 'Single trailer', trailers: null, grossLb: 80000 },
-  doubles: { label: 'Doubles (two 28 ft)', trailers: ['pup28', 'pup28'], grossLb: 80000 },
-  rmd: { label: 'Rocky Mountain double (48 + 28 ft)', trailers: ['van48', 'pup28'], grossLb: 105500 },
-  triples: { label: 'Triples (three 28 ft)', trailers: ['pup28', 'pup28', 'pup28'], grossLb: 110000 },
+  single: { label: 'Single trailer', trailers: null, grossLb: 80000, tractor: 'sleeper6x4' },
+  doubles: { label: 'Doubles (two 28 ft)', trailers: ['pup28', 'pup28'], grossLb: 80000, tractor: 'daycab4x2' },
+  rmd: { label: 'Rocky Mountain double (48 + 28 ft)', trailers: ['van48', 'pup28'], grossLb: 105500, tractor: 'sleeper6x4' },
+  triples: { label: 'Triples (three 28 ft)', trailers: ['pup28', 'pup28', 'pup28'], grossLb: 110000, tractor: 'daycab4x2' },
 };
 
 // Tire vertical stiffness rises roughly linearly with inflation (estimate).
@@ -198,6 +224,7 @@ function trailerUnit(t, typeKey, cargo, inputs, { usePos, useTandem }) {
     wheelbase: tandemM, tandemRangeFt: t.tandemFt, spread: t.spread ?? 0,
     yawInertia: izz, rollInertiaCg: ixxSprung,
     cgHeight: cgH, sideArea, cpHeight, csFactor: t.csFactor,
+    skirts: (inputs.skirts === 'side' || inputs.skirts === true) && typeKey !== 'flatbed' && typeKey !== 'tanker',
     frontalArea: typeKey === 'flatbed' ? 3 + cargoHeight * 2.4 : 10.5,
     cargoPos: xc, cargoLen, cargoHeight, cargoCgClampedFt,
     frontX: xCg + t.kingpinFromFront,
@@ -245,13 +272,23 @@ export function loadInfluence(veh, b, x) {
   return out;
 }
 
+// Road: cross slope (positive falls toward the right shoulder, the usual crown on a right
+// lane; on a curve it is the superelevation, falling toward the inside) and curvature
+// (positive bends left).
+export function roadGeometry(inputs) {
+  const slope = clamp(inputs.crossSlopePct ?? 0, -10, 10) / 100;
+  const R = ftToM(clamp(inputs.curveRadiusFt ?? 2000, 300, 20000));
+  const kappa = inputs.curve === 'left' ? 1 / R : inputs.curve === 'right' ? -1 / R : 0;
+  return { slope, bank: Math.atan(slope), kappa, radius: kappa ? R : Infinity };
+}
+
 export function buildVehicle(inputs) {
   const comboKey = COMBOS[inputs.combo] ? inputs.combo : 'single';
   const combo = COMBOS[comboKey];
   const multi = !!combo.trailers;
   const typeKey = TRAILER_TYPES[inputs.trailerType] ? inputs.trailerType : 'dryvan';
   const specs = multi ? combo.trailers.map((k) => [k, COMBO_TRAILERS[k]]) : [[typeKey, TRAILER_TYPES[typeKey]]];
-  const tr = TRACTOR;
+  const tr = TRACTORS[inputs.tractorType] ?? TRACTORS[combo.tractor];
   const psi = clamp(inputs.tirePsi ?? 105, 60, 130);
 
   // --- cargo: per trailer in a combination (rear trailers can carry less), clamped to each
@@ -275,12 +312,13 @@ export function buildVehicle(inputs) {
   const fwAhead = clamp((inputs.fifthWheelIn ?? 12) * IN, 0, 0.75);
   const a1 = tr.wheelbase * (1 - tr.steerShare);
   const b1 = tr.wheelbase - a1;
-  const un1 = AXLE_HW.steer.unsprung + 2 * AXLE_HW.drive.unsprung;
+  const nDrive = tr.driveAxles;
+  const un1 = AXLE_HW.steer.unsprung + nDrive * AXLE_HW.drive.unsprung;
   const m1s = tr.mass - un1;
   const h1 = (m1s * tr.sprungCgHeight + un1 * UNSPRUNG_CG_H) / tr.mass;
   const ixx1 = m1s * (tr.width ** 2 + 2.6 ** 2) / 12;   // cab + frame box, estimate
   const tractor = {
-    kind: 'tractor', label: 'Tractor',
+    kind: 'tractor', label: 'Tractor', type: tr.label, sleeper: tr.sleeper, driveAxles: nDrive,
     mass: tr.mass, sprungMass: m1s, sprungCgHeight: tr.sprungCgHeight, yawInertia: tr.yawInertia,
     rollInertiaCg: ixx1,
     steer: a1, drive: b1, hitch: b1 - fwAhead, fifthWheelAhead: fwAhead,
@@ -327,7 +365,8 @@ export function buildVehicle(inputs) {
       suspRoll, tireRoll, K, C: ROLL_DAMPING_TAU * K };
   };
   const ds = tr.driveSpread / 2;
-  const axles = [axle('Steer', 0, a1, 'steer'), axle('Drive 1', 0, -b1 + ds, 'drive'), axle('Drive 2', 0, -b1 - ds, 'drive')];
+  const axles = nDrive === 1 ? [axle('Steer', 0, a1, 'steer'), axle('Drive', 0, -b1, 'drive')]
+    : [axle('Steer', 0, a1, 'steer'), axle('Drive 1', 0, -b1 + ds, 'drive'), axle('Drive 2', 0, -b1 - ds, 'drive')];
   const tNames = trailers.length === 1 ? ['Trailer'] : trailers.length === 2 ? ['Lead trailer', 'Rear trailer']
     : ['Lead trailer', 'Middle trailer', 'Rear trailer'];
   let ti = 0, di = 0;
@@ -343,6 +382,7 @@ export function buildVehicle(inputs) {
   });
 
   const veh = { combo: comboKey, comboLabel: combo.label, units, couplings, axles, tractor,
+    road: roadGeometry(inputs),
     trailer: trailers[0], trailers, tirePsi: psi, cargoClamped, maxCargoKg: maxCargo,
     cargoCgClampedFt: trailers[0].cargoCgClampedFt,
     fifthWheel: { ...FIFTH_WHEEL, height: tr.fifthWheelHeight } };
@@ -362,7 +402,8 @@ export function buildVehicle(inputs) {
   const sumKind = (k) => axles.filter((a) => a.kind === k).reduce((s, a) => s + a.Fz0, 0);
   const groups = [
     { name: 'Steer axle', lb: lb(sumKind('steer')), limit: LIMITS_LB.steer },
-    { name: 'Drive tandem', lb: lb(sumKind('drive')), limit: LIMITS_LB.drive },
+    nDrive === 1 ? { name: 'Drive axle', lb: lb(sumKind('drive')), limit: LIMITS_LB.single }
+      : { name: 'Drive tandem', lb: lb(sumKind('drive')), limit: LIMITS_LB.drive },
   ];
   units.forEach((u, b) => {
     if (u.kind === 'tractor') return;
@@ -416,7 +457,7 @@ export function staticRolloverThreshold(veh) {
     const coef = ms * hs + mu * UNSPRUNG_CG_H + (denom > 0 ? ms * ms * G * hp * hp / denom : 1e9);
     const a = (Fz * track / 2) / coef;
     const kind = g.ax[0].kind;
-    const name = kind === 'steer' ? 'Steer axle' : kind === 'drive' ? 'Drive tandem'
+    const name = kind === 'steer' ? 'Steer axle' : kind === 'drive' ? (g.ax.length > 1 ? 'Drive tandem' : 'Drive axle')
       : g.ax.length > 1 ? `${veh.units[g.ax[0].body].name} tandem` : g.ax[0].name;
     const res = { name, g: a / G };
     if (!best || res.g < best.g) best = res;

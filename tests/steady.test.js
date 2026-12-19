@@ -4,7 +4,7 @@ import { steadyState, criticalWind } from '../src/steady.js';
 import { Simulation } from '../src/simulation.js';
 import { defaultInputs } from '../src/vehicle-config.js';
 
-const base = { ...defaultInputs(), gustsPerMin: 0, turbulence: 0 };
+const base = { ...defaultInputs(), gustsPerMin: 0, turbulence: 0, crossSlopePct: 0 };
 
 test('no wind: no counter-steer, no crab, no roll', () => {
   const r = steadyState({ ...base, windMph: 0 });

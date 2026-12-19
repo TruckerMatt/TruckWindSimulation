@@ -5,66 +5,100 @@
 // driver must hold just to keep going straight.
 import { buildVehicle } from './vehicle-config.js';
 import { airDensity, surfaceKey } from './environment.js';
-import { evaluate, aeroBodies, prepare, STEER_RATIO } from './dynamics.js';
+import { evaluate, aeroBodies, prepare, axleSteer, STEER_RATIO } from './dynamics.js';
+import { Road, toWorld } from './road.js';
 import { heightFactor, windVector } from './wind.js';
 import { mphToMs, DEG } from './units.js';
 
 // Unknowns: every unit's heading and body roll, the road-wheel steer, the drive force
-// (/1e4) and every axle's roll angle.
+// (/1e4), every axle's roll angle and, for each pintle hook, the drawbar eye's position in
+// the hook (fore-aft and sideways). On a curve the whole rig turns steadily about the
+// curve's centre (yaw rate U κ) with the tractor on the lane centre; headings are measured
+// from the road at the tractor.
 function setup(inputs) {
   const veh = buildVehicle(inputs);
   const exp = inputs.exposure ?? 'open';
   const pre = prepare(veh), bodies = aeroBodies(veh);
   const N = veh.units.length, nA = veh.axles.length;
+  const pins = veh.couplings.map((c, j) => (c.kind === 'pintle' ? j : -1)).filter((j) => j >= 0);
+  const U = mphToMs(Math.max(1, inputs.speedMph));
+  const road = new Road(veh.road);
   return {
-    veh, pre, bodies,
+    veh, pre, bodies, pins, road,
     surface: surfaceKey(inputs.road), psi: veh.tirePsi,
     rho: airDensity(inputs.altitudeFt ?? 0, inputs.tempF ?? 59),
     hf: bodies.map((b) => (b ? heightFactor(b.cpHeight, exp) : 0)),
-    U: mphToMs(Math.max(1, inputs.speedMph)),
+    U, omega: U * road.kappa,
     dir: inputs.windDirDeg ?? 90,
-    N, nA, n: 2 * N + 2 + nA,
-    ix: { psi: 0, delta: N, phi: N + 1, drive: 2 * N + 1, theta: 2 * N + 2 },
+    N, nA, n: 2 * N + 2 + nA + 2 * pins.length,
+    ix: { psi: 0, delta: N, phi: N + 1, drive: 2 * N + 1, theta: 2 * N + 2, pin: 2 * N + 2 + nA },
   };
 }
 
-function stateFor(S, x) {
+// Where each body is, how it moves, and the road's heading there.
+function kinematics(S, x) {
+  const { veh, ix, road } = S;
+  const p = [{ x: 0, y: 0 }];
+  veh.couplings.forEach((c, j) => {
+    const pl = x[ix.psi + c.lead], pf = x[ix.psi + c.follow];
+    const k = S.pins.indexOf(j);
+    // pintle: the eye sits (dl, dt) from the hook, in the hook body's axes
+    const dl = k >= 0 ? x[ix.pin + 2 * k] : 0, dt = k >= 0 ? x[ix.pin + 2 * k + 1] : 0;
+    const cl = Math.cos(pl), sl = Math.sin(pl);
+    p[c.follow] = {
+      x: p[c.lead].x + c.xLead * cl - c.xFollow * Math.cos(pf) - (cl * dl - sl * dt),
+      y: p[c.lead].y + c.xLead * sl - c.xFollow * Math.sin(pf) - (sl * dl + cl * dt),
+    };
+  });
+  const k = road.kappa, w = S.omega;
+  const cy = k ? 1 / k : 0;
+  return p.map((q) => {
+    if (!k) return { p: q, v: { x: S.U, y: 0 }, a: { x: 0, y: 0 }, th: 0 };
+    const rx = q.x, ry = q.y - cy;   // from the centre of the turn
+    return { p: q, v: { x: -w * ry, y: w * rx }, a: { x: -w * w * rx, y: -w * w * ry },
+      th: Math.atan2(rx * Math.sign(k), -ry * Math.sign(k)) };
+  });
+}
+
+function stateFor(S, x, K = kinematics(S, x)) {
   const { veh, pre, ix } = S, L = pre.L;
   const s = new Array(L.size).fill(0);
-  // couplings closed: each follow body hangs off its lead's coupling point
   for (let b = 0; b < S.N; b++) {
-    s[L.pos + 3 * b + 2] = x[ix.psi + b];
-    s[L.vel + 3 * b] = S.U;
+    s[L.pos + 3 * b] = K[b].p.x; s[L.pos + 3 * b + 1] = K[b].p.y; s[L.pos + 3 * b + 2] = x[ix.psi + b];
+    s[L.vel + 3 * b] = K[b].v.x; s[L.vel + 3 * b + 1] = K[b].v.y; s[L.vel + 3 * b + 2] = S.omega;
     s[L.roll + 2 * b] = x[ix.phi + b];
   }
-  veh.couplings.forEach((c) => {
-    const pl = x[ix.psi + c.lead], pf = x[ix.psi + c.follow];
-    s[L.pos + 3 * c.follow] = s[L.pos + 3 * c.lead] + c.xLead * Math.cos(pl) - c.xFollow * Math.cos(pf);
-    s[L.pos + 3 * c.follow + 1] = s[L.pos + 3 * c.lead + 1] + c.xLead * Math.sin(pl) - c.xFollow * Math.sin(pf);
-  });
   // relaxed slip angles equal the kinematic ones in steady state
   veh.axles.forEach((a, i) => {
-    const psi = x[ix.psi + a.body];
-    const v = -Math.sin(psi) * S.U, u = Math.cos(psi) * S.U;
-    s[L.alpha + i] = (a.kind === 'steer' ? x[ix.delta] : 0) - Math.atan2(v, u);
+    const b = a.body, psi = x[ix.psi + b], c = Math.cos(psi), sn = Math.sin(psi);
+    const u = c * K[b].v.x + sn * K[b].v.y, v = -sn * K[b].v.x + c * K[b].v.y;
     s[L.theta + i] = x[ix.theta + i];
+    s[L.alpha + i] = axleSteer(a, x[ix.delta], x[ix.phi + pre.rollOf[b]], x[ix.theta + i])
+      - Math.atan2(v + S.omega * a.x, u);
   });
   return s;
 }
 
 function residual(S, x, windMs) {
-  const s = stateFor(S, x), L = S.pre.L;
+  const K = kinematics(S, x);
+  const s = stateFor(S, x, K), L = S.pre.L;
   const ctx = { veh: S.veh, pre: S.pre, bodies: S.bodies, surface: S.surface, psi: S.psi, rho: S.rho,
-    windB: S.hf.map((h) => windVector(windMs * h, S.dir)), delta: x[S.ix.delta], Fdrive: x[S.ix.drive] * 1e4 };
+    windB: S.hf.map((h, b) => toWorld(windVector(windMs * h, S.dir), K[b].th)),
+    gLat: K.map((k) => S.road.gravity(k.th)),
+    delta: x[S.ix.delta], Fdrive: x[S.ix.drive] * 1e4 };
   const { ds, aux } = evaluate(s, ctx);
-  // world lateral accel of the tractor (couplings make the rest equal), every yaw accel,
-  // every roll accel, longitudinal accel, every axle roll accel
-  const r = [ds[L.vel + 1]];
+  // tractor sideways and fore-aft acceleration (the turn's centripetal one, if curved), every
+  // yaw accel, every roll accel, every axle roll accel, and each unit behind a pintle
+  const r = [ds[L.vel + 1] - K[0].a.y];
   for (let b = 0; b < S.N; b++) r.push(ds[L.vel + 3 * b + 2]);
   // a unit that rolls with another has no roll of its own: pin its unknown at zero
   for (let b = 0; b < S.N; b++) r.push(S.pre.rollOf[b] === b ? ds[L.roll + 2 * b + 1] : x[S.ix.phi + b]);
-  r.push(ds[L.vel]);
+  r.push(ds[L.vel] - K[0].a.x);
   for (let i = 0; i < S.nA; i++) r.push(ds[L.thetad + i]);
+  for (const j of S.pins) {
+    const f = S.veh.couplings[j].follow;
+    r.push(ds[L.vel + 3 * f] - K[f].a.x, ds[L.vel + 3 * f + 1] - K[f].a.y);
+  }
   return { r, aux };
 }
 
@@ -86,7 +120,7 @@ function solveAt(S, windMs, x0) {
     const dx = gauss(J, r.map((v) => -v));
     if (!dx) return null;
     // damped step: keep angle updates small so Newton stays in the basin
-    const big = Math.max(...dx.filter((_, i) => i !== S.ix.drive).map(Math.abs));
+    const big = Math.max(...dx.filter((_, i) => i !== S.ix.drive && i < S.ix.pin).map(Math.abs));
     const k = big > 0.05 ? 0.05 / big : 1;
     x = x.map((v, i) => v + k * dx[i]);
   }

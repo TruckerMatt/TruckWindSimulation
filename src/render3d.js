@@ -223,9 +223,10 @@ export class ChaseView {
     box(s1, fx - 1.92, fx - 1.68, 2.15, 3.05, T.width - 0.2, glass); // windshield
     box(s1, fx - 3.2, fx - 2.0, 2.2, 2.95, T.width + 0.01, glass); // side windows
     box(s1, fx - 3.7, fx - 2.3, 3.25, 3.85, T.width - 0.15, cab);  // roof fairing
-    box(s1, fx - 5.2, fx - 3.7, 0.95, 3.85, T.width - 0.05, cab);  // sleeper
+    if (T.sleeper) box(s1, fx - 5.2, fx - 3.7, 0.95, 3.85, T.width - 0.05, cab);  // sleeper
     box(s1, back - 0.2, fx - 1.7, 0.75, 1.05, 0.95, dark);         // frame rails
-    box(s1, fx - 4.9, fx - 3.6, 0.45, 1.0, T.width + 0.1, chrome); // fuel tanks
+    if (T.sleeper) box(s1, fx - 4.9, fx - 3.6, 0.45, 1.0, T.width + 0.1, chrome); // fuel tanks
+    else box(s1, fx - 3.5, fx - 2.5, 0.45, 1.0, T.width + 0.1, chrome);
     const fw = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.12, 24), dark); disp.push(fw.geometry);
     fw.position.set(-T.hitch, veh.fifthWheel.height - 0.06, 0); s1.add(fw);
 
@@ -262,6 +263,8 @@ export class ChaseView {
     box(s2, B - 0.03, B + 0.02, R.floorH - 0.15, R.floorH + 0.1, R.width - 0.2, red);    // tail lights bar
     box(s2, F - 4.2, F - 3.9, 0.25, R.floorH, R.width - 0.6, dark);                      // landing gear
     if (bi < veh.units.length - 1) box(s2, R.rearHitchX - 0.1, B, 0.82, 0.98, 0.3, dark);  // pintle hook
+    if (R.skirts) box(s2, Math.max(...R.axleXs) + 0.85, F - 4.4, R.floorH - 0.75, R.floorH - 0.02, R.width - 0.04,
+      this._mat('skirt', new THREE.Color(0x4a4f55)));                                   // side skirts
     });
 
     // ---- wheels: per axle, left/right groups so upwind wheels can lift

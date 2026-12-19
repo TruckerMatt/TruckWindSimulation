@@ -43,7 +43,8 @@ export class Driver {
     return this.buffer[0];
   }
 
-  update(t, dt, speed) {
+  // kappa: road curvature the driver is steering for (from looking ahead), 1/m.
+  update(t, dt, speed, kappa = 0) {
     const p = this.perceived(t);
     if (!p) return this.delta;
     const k = TUNING;
@@ -58,7 +59,7 @@ export class Driver {
     const aCmd = -(wn * wn * yHat + 2 * k.zeta * wn * vy + k.integ * wn ** 3 * this.integ);
     const felt = this.perceived(t, k.feelDelay);
     const yawCorr = -k.yawFeel * felt.r * k.understeer * this.wheelbase / speed;
-    const want = aCmd * k.understeer * this.wheelbase / (speed * speed) + yawCorr;
+    const want = (aCmd / (speed * speed) + kappa) * k.understeer * this.wheelbase + yawCorr;
     this.cmd += (want - this.cmd) * Math.min(1, dt / NEURO_LAG);
     const step = Math.max(-MAX_RATE * dt, Math.min(MAX_RATE * dt, this.cmd - this.delta));
     this.delta = Math.max(-MAX_STEER, Math.min(MAX_STEER, this.delta + step));

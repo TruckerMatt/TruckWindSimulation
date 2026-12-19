@@ -5,7 +5,7 @@ import { Simulation } from '../src/simulation.js';
 import { steadyState } from '../src/steady.js';
 import { G } from '../src/units.js';
 
-const calm = (o) => ({ ...defaultInputs(), gustsPerMin: 0, turbulence: 0, ...o });
+const calm = (o) => ({ ...defaultInputs(), gustsPerMin: 0, turbulence: 0, crossSlopePct: 0, ...o });
 const close = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
 
 function gustRun(inputs, seconds = 8) {

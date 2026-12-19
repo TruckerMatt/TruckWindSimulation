@@ -2,7 +2,7 @@
 // charts, risk map and the live math section.
 import { Simulation, LANE_HALF } from './simulation.js';
 import { createRiskMapJob, WORKLOAD_DEG } from './riskmap.js';
-import { defaultInputs, buildVehicle, TRAILER_TYPES, TRACTOR, COMBOS, staticRolloverThreshold } from './vehicle-config.js';
+import { defaultInputs, buildVehicle, TRAILER_TYPES, TRACTOR, DAYCAB_4X2, COMBOS, staticRolloverThreshold } from './vehicle-config.js';
 import { SURFACES, surfaceKey, airDensity, tireFriction, hydroplaneSpeedMph } from './environment.js';
 import { steadyState, criticalWind } from './steady.js';
 import { STEER_RATIO, STEER_EFFICIENCY, POWER_ASSIST, RIM_RADIUS, CASTER_TRAIL } from './dynamics.js';
@@ -21,7 +21,11 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       { id: 'speedMph', label: 'Truck speed', min: 10, max: 80, step: 1, fmt: (v) => `${v} mph` },
       { id: 'combo', label: 'Combination', options: Object.entries(COMBOS).map(([k, c]) => [k, c.label]),
         hint: 'Doubles and triples run 28 ft pups on converter dollies. Longer combinations need state permits.' },
+      { id: 'tractorType', label: 'Tractor', options: [['auto', 'Usual for the combination'], ['sleeper6x4', '6x4 sleeper (tandem drive)'], ['daycab4x2', '4x2 day cab (single drive)']],
+        hint: 'Singles and Rocky Mountain doubles usually run a 6x4 sleeper; doubles and triples a lighter 4x2 day cab.' },
       { id: 'trailerType', label: 'Trailer', options: Object.entries(TRAILER_TYPES).map(([k, t]) => [k, t.label]) },
+      { id: 'skirts', label: 'Trailer side skirts', options: [['none', 'No skirts'], ['side', 'Side skirts']],
+        hint: 'Skirts save fuel but close off the underbody: about 10% more side force in a crosswind. Box trailers only.' },
       { id: 'cargoLb', label: 'Cargo weight', min: 0, max: 50000, step: 500, fmt: (v) => `${Number(v).toLocaleString()} lb`, hint: 'hint-cargo' },
       { id: 'rearLoadPct', label: 'Rear trailers loaded to', min: 0, max: 100, step: 5, fmt: (v) => `${v}% of the lead`,
         hint: 'Doubles and triples only. Running the heavy trailer up front is the rule; a light rear pup swings and tips first.' },
@@ -32,7 +36,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       { id: 'tandemFt', label: 'Trailer tandem slide (kingpin to tandem centre)', step: 0.5, fmt: (v) => ft(v),
         range: (inp) => typeOf(inp).tandemFt.slice(0, 2), dflt: (inp) => typeOf(inp).tandemFt[2],
         hint: 'Sliding the tandem forward moves load off the drives and onto the trailer axles.' },
-      { id: 'fifthWheelIn', label: 'Fifth wheel ahead of drive-tandem centre', min: 0, max: 24, step: 1, fmt: (v) => `${v} in`,
+      { id: 'fifthWheelIn', label: 'Fifth wheel ahead of drive-axle centre', min: 0, max: 24, step: 1, fmt: (v) => `${v} in`,
         hint: 'Forward shifts kingpin load from the drives to the steer axle.' },
       { id: 'tirePsi', label: 'Tire pressure (cold)', min: 70, max: 125, step: 1, fmt: (v) => `${v} psi`,
         hint: 'Lower pressure lengthens the footprint: earlier hydroplaning on standing water.' },
@@ -41,6 +45,8 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       { id: 'windMph', label: 'Sustained wind', min: 0, max: 90, step: 1, fmt: (v) => `${v} mph`, hint: 'Measured at 33 ft, as weather reports give it.' },
       { id: 'gustMph', label: 'Gusts up to', min: 0, max: 110, step: 1, fmt: (v) => `${v} mph` },
       { id: 'windDirDeg', label: 'Wind from', min: 0, max: 180, step: 5, fmt: dirText },
+      { id: 'shelter', label: 'Shelter along the road', options: [['none', 'Open road'], ['gaps', 'Tree line or cuts, with gaps'], ['overpass', 'Overpasses every half mile']],
+        hint: 'Driving out of shelter is a sudden gust that reaches the tractor first and the last trailer a moment later.' },
       { id: 'gustsPerMin', label: 'Gusts per minute', min: 0, max: 12, step: 0.5, fmt: (v) => `${v}` },
       { id: 'gustRiseS', label: 'Gust rise time', min: 0.3, max: 6, step: 0.1, fmt: (v) => `${Number(v).toFixed(1)} s`,
         hint: 'Calm to peak. Sharp gusts can lift a wheel and let it drop back; slow ones finish the job.' },
@@ -48,6 +54,13 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     ] },
     { group: 'Road, air and driver', items: [
       { id: 'road', label: 'Road surface', options: Object.entries(SURFACES).map(([k, s]) => [k, `${s.label} (grip ${s.mu})`]) },
+      { id: 'curve', label: 'Road', options: [['straight', 'Straight'], ['left', 'Curve to the left'], ['right', 'Curve to the right']],
+        hint: 'The wind always comes from the right, so a right-hand curve has it blowing from the inside, adding to the push outward.' },
+      { id: 'curveRadiusFt', label: 'Curve radius', min: 500, max: 6000, step: 100, fmt: (v) => `${Number(v).toLocaleString()} ft`,
+        hint: 'Interstate curves are usually 1,500–3,000 ft or wider at 60–70 mph.' },
+      { id: 'crossSlopePct', label: 'Road cross slope', min: -8, max: 8, step: 0.5,
+        fmt: (v) => (Number(v) === 0 ? 'Flat' : `${Math.abs(v)}% down to the ${v > 0 ? 'right' : 'left'}`),
+        hint: 'A right lane is crowned about 2% down to the shoulder. On a curve this is the banking: 4–8% down to the inside.' },
       { id: 'exposure', label: 'Exposure', options: [['open', 'Open country'], ['trees', 'Trees and buildings'], ['bridge', 'Bridge, 50 ft up']] },
       { id: 'altitudeFt', label: 'Elevation', min: 0, max: 11000, step: 100, fmt: (v) => `${Number(v).toLocaleString()} ft` },
       { id: 'tempF', label: 'Air temperature', min: -20, max: 110, step: 1, fmt: (v) => `${v} °F`, hint: 'hint-air' },
@@ -72,6 +85,9 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     { name: 'Doubles, light rear pup, gusty', v: { combo: 'doubles', cargoLb: 20000, rearLoadPct: 25, cargoCgFt: 4, speedMph: 65, windMph: 45, gustMph: 65, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open' } },
     { name: 'Empty triples, crosswind', v: { combo: 'triples', cargoLb: 0, speedMph: 65, windMph: 40, gustMph: 55, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open' } },
     { name: 'Rocky Mountain double, wet', v: { combo: 'rmd', cargoLb: 20000, cargoCgFt: 4, speedMph: 60, windMph: 45, gustMph: 65, windDirDeg: 90, road: 'wet', exposure: 'open' } },
+    { name: 'Right-hand curve, wind from the inside', v: { cargoLb: 0, speedMph: 60, windMph: 30, gustMph: 45, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open', curve: 'right', curveRadiusFt: 1600, crossSlopePct: 6 } },
+    { name: 'Doubles driving out of a cut', v: { combo: 'doubles', cargoLb: 0, speedMph: 65, windMph: 35, gustMph: 45, gustsPerMin: 1, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open', shelter: 'gaps' } },
+    { name: 'Triples under overpasses', v: { combo: 'triples', cargoLb: 10000, speedMph: 55, windMph: 30, gustMph: 45, gustsPerMin: 1, windDirDeg: 90, road: 'dryAsphalt', exposure: 'open', shelter: 'overpass' } },
     { name: 'Mountain pass, thin cold air', v: { trailerType: 'dryvan', cargoLb: 0, speedMph: 55, windMph: 45, gustMph: 65, windDirDeg: 90, road: 'packedSnow', altitudeFt: 10000, tempF: 15, exposure: 'open' } },
   ];
 
@@ -180,6 +196,8 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     const tank = !multi && inputs.trailerType === 'tanker';
     $('cargoCgFt').disabled = tank; $('cargoPosFt').disabled = tank || multi;
     $('trailerType').disabled = multi; $('tandemFt').disabled = multi; $('rearLoadPct').disabled = !multi;
+    $('curveRadiusFt').disabled = (inputs.curve ?? 'straight') === 'straight';
+    $('skirts').disabled = !multi && (inputs.trailerType === 'flatbed' || inputs.trailerType === 'tanker');
     document.querySelector('label[for="cargoLb"]').textContent = multi ? 'Cargo per trailer' : 'Cargo weight';
     $('hint-cg').textContent = tank ? 'A tanker’s liquid centre is set by the tank shape.'
       : t.maxCargoCgFt && Number(inputs.cargoCgFt) > t.maxCargoCgFt
@@ -240,6 +258,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     tip = 0; acc = 0; histT = -1;
     top.reset();
     buildAxles(sim.veh);
+    roadNote();
     view3d?.reset(sim, pal ?? palette(), inputs);
     $('banner').hidden = true;
     if (sim.failure) showFailure();
@@ -263,6 +282,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
   const READ = [
     ['r-app', 'Wind on trailer'], ['r-yaw', 'Wind angle to trailer'], ['r-force', 'Side force'],
     ['r-crab', 'Rig crab angle'], ['r-art', 'Trailer angle'], ['r-roll', 'Trailer lean'], ['r-swing', 'Last trailer swing'],
+    ['r-shel', 'Wind getting through'],
   ];
   $('readouts').innerHTML = READ.map(([id, l]) => `<div>${l}<b id="${id}">–</b></div>`).join('');
   // one row per axle, rebuilt whenever the combination changes
@@ -273,6 +293,12 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     axleKey = key;
     $('axles').innerHTML = veh.axles.map((a, i) => `<div class="axle" id="ax${i}"><span class="an">${a.name}</span><b class="al" id="axl${i}">–</b><div class="bar"><i id="axb${i}"></i></div><span class="ag" id="axg${i}">–</span></div>`).join('');
     $('r-swing').parentElement.hidden = veh.trailers.length < 2;
+  }
+  function roadNote() {
+    $('r-shel').parentElement.hidden = (inputs.shelter ?? 'none') === 'none';
+    const n = $('curveNote');
+    n.hidden = (inputs.curve ?? 'straight') === 'straight';
+    n.textContent = n.hidden ? '' : `The road curves ${inputs.curve} on a ${Number(inputs.curveRadiusFt).toLocaleString()} ft radius, banked ${Math.abs(inputs.crossSlopePct)}%. The views draw it straightened, so the lane and the rig's position in it read directly; the wind keeps its angle to the road through the curve.`;
   }
 
   function updateGauges() {
@@ -319,6 +345,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     $('r-art').textContent = `${Math.abs(m.articulationDeg).toFixed(1)}°`;
     $('r-roll').textContent = `${Math.abs(m.rollDeg).toFixed(1)}°`;
     $('r-swing').textContent = `${Math.abs(m.rearSwingDeg).toFixed(1)}° (peak ${sim.peaks.rearSwingDeg.toFixed(1)}°)`;
+    $('r-shel').textContent = `${Math.round(m.shelter * 100)}% at the cab`;
 
     const st = $('status');
     let txt = 'Holding the lane', cls = '';
@@ -415,15 +442,15 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     { h: 'Air density', tex: String.raw`\rho = \frac{p_0\,(1 - 2.256\times10^{-5}\,h)^{5.256}}{R\,T}`,
       p: 'International Standard Atmosphere pressure at your elevation, ideal gas at your temperature. Every aerodynamic force scales with ρ.', live: 'rho' },
     { h: 'Wind at trailer height', tex: String.raw`V(z) = V_{10}\left(\frac{z}{10\,\mathrm{m}}\right)^{\alpha}`,
-      p: 'Power-law boundary layer: α = 0.14 in open country, 0.22 among trees and buildings; a bridge adds 15 m of height. Gusts are flatter with height than the mean wind (α_gust = 0.75 α), so a gust hits the trailer nearly as hard as the 33 ft reading.', live: 'hf' },
+      p: 'Power-law boundary layer: α = 0.14 in open country, 0.22 among trees and buildings; a bridge adds 15 m of height. Gusts are flatter with height than the mean wind (α_gust = 0.75 α), so a gust hits the trailer nearly as hard as the 33 ft reading. The truck drives through gusts and eddies that are nearly fixed to the ground, so a body x behind the tractor meets them x/U later: V_b(t) = V(t − x_b/U), and past shelter, V × S(station) with S ≈ 0.3–0.35 in the lee of a tree line, cut or overpass.', live: 'hf' },
     { h: 'Apparent wind and yaw angle', tex: String.raw`\vec V_a = \vec V_w - \vec V_{truck},\qquad \beta = \operatorname{atan2}(v_a,\,-u_a)`,
       p: 'The trailer feels the wind plus its own motion: driving faster raises the airspeed and swings the angle forward.', live: 'app' },
     { h: 'Side force and lift', tex: String.raw`F_y = \tfrac12\rho V_a^2 A_s\, C_S(\beta),\qquad L = \tfrac12\rho V_a^2 A_p\, C_L(\beta),\qquad M_x = F_y\,h_{cp}\,k_M(\beta)`,
-      p: 'C_S, C_L and the roll-moment arm are interpolated from measured tractor and trailer coefficients at every 5° of yaw (Araya Reyes et al. 2026, J. Wind Eng. Ind. Aerodyn. 277:106578). The side force peaks near 60–90° of yaw; lift is largest at 30–50°, where it unloads the tires before the side force is fully built. The push acts 35–50% back from the leading end.', live: 'force' },
+      p: 'C_S, C_L and the roll-moment arm are interpolated from measured tractor and trailer coefficients at every 5° of yaw (Araya Reyes et al. 2026, J. Wind Eng. Ind. Aerodyn. 277:106578). The side force peaks near 60–90° of yaw; lift is largest at 30–50°, where it unloads the tires before the side force is fully built. The push acts 35–50% back from the leading end. A trailer behind another sits in its wake: side force × (0.75 + 0.25 sin β), drag × 0.4 (estimate, from train crosswind data). Side skirts close the underbody: side force × 1.10, drag × 0.94 (CFD, SAE 2023-01-0919).', live: 'force' },
     { h: 'Tire friction and hydroplaning', tex: String.raw`\mu = \mu_0\,(1 - g\,\Delta V)\left(\frac{F_z}{F_{rated}}\right)^{-0.12},\qquad V_p = 7.95\sqrt{\frac{1.4\,p}{\mathrm{FAR}}}`,
       p: 'Grip falls with speed on wet roads and rises slightly on lightly loaded tires. Horne’s hydroplaning speed uses tire pressure and footprint aspect ratio. On water or slush, grip is scaled by 1 − (V/V_p)⁴: a little at moderate speed, nearly all of it near V_p.', live: 'mu' },
     { h: 'Brush tire (Fiala) with slide-down and lag', tex: String.raw`F_y = C_\alpha\tan\alpha - \frac{C_\alpha^2\tan\alpha|\tan\alpha|}{3\mu F_z} + \frac{C_\alpha^3\tan^3\alpha}{27\mu^2F_z^2},\qquad \dot\alpha = \frac{u}{\sigma}(\alpha_{kin}-\alpha)`,
-      p: 'Cornering stiffness grows with load and saturates at μF_z; past that the force decays toward sliding friction. The slip angle lags its kinematic value over a 0.75 m relaxation length.', live: 'tire' },
+      p: 'Cornering stiffness grows with load and saturates at μF_z; past that the force decays toward sliding friction. The slip angle lags its kinematic value over a 0.75 m relaxation length. Cornering stiffness C_α = F_z(9.8 − 3.4 F_z/F_rated) per radian: about 0.11 /deg at rated load and 0.14 /deg at half, typical of truck tires in service.', live: 'tire' },
     { h: 'Roll: each body, coupled at the fifth wheels', tex: String.raw`I_{x,i}\ddot\phi_i = m_{s,i} g h'_i\sin\phi_i - m_{s,i} a_y h'_i + M^{aero}_{x,i} + \sum_k\big[(F_{y,k}-m_u a_y)(h_{rc,k}-h_r) - K_k(\phi_i-\theta_k) - C_k(\dot\phi_i-\dot\theta_k)\big] \pm M_{5w}`,
       p: 'M_5w: the plate carries roll moment up to kingpin load × 0.45 m; past that the trailer rocks through 1.5° of lash until the jaws catch it (6 MN·m/rad). The tractor frame twists (344 kN·m/rad) between the steer axle and the cab. A converter dolly’s fifth wheel is rigid, so the dolly leans with the trailer it carries, while the pintle hook ahead of it is free: each rear unit leans on its own.', live: 'roll' },
     { h: 'Axle roll, wheel lift and touchdown', tex: String.raw`I_u\ddot\theta_k = -\Delta F_k\tfrac{T}{2} + (m_u a_y - F_{y,k})h_{rc} - m_u a_y h_u + (F_z - m_u g)h_{rc}\sin\theta_k + K_s(\phi-\theta_k) + C_s(\dot\phi-\dot\theta_k),\quad \Delta F_k = \operatorname{clamp}\!\Big(\tfrac{2}{T}(K_t\theta_k + C_t\dot\theta_k),\,\pm F_z\Big)`,
@@ -434,8 +461,10 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       p: `Aligning moment from pneumatic trail (it falls to zero as the tires slide) plus ${(CASTER_TRAIL * 1000).toFixed(0)} mm caster trail, through a ${STEER_RATIO}:1 gear at ${Math.round(STEER_EFFICIENCY * 100)}% efficiency with ×${1 + POWER_ASSIST} power assist, felt on a ${Math.round(RIM_RADIUS / 0.0254 * 2)} in wheel.`, live: 'rim' },
     { h: 'Counter-steer to hold the lane', tex: String.raw`\dot{\mathbf x}(\psi_1,\psi_2,\delta,\phi_1,\phi_2,F_x)=\mathbf 0 \;\Rightarrow\; \delta_{hw} = i_s\,\delta`,
       p: 'A Newton solve of the full model with no drift and no yaw (every body’s crab and lean, every axle’s roll and slip): the steer and crab the rig needs just to go straight in the mean wind. Continuation in wind speed, then bisection, finds the steady crosswind that first lifts a wheel or saturates a tire.', live: 'steady' },
-    { h: 'Couplings and dollies', tex: String.raw`\mathbf r_j + R(\psi_j)\mathbf c_j = \mathbf r_{j+1} + R(\psi_{j+1})\mathbf c'_{j+1},\qquad J M^{-1} J^{T}\boldsymbol\lambda = -J M^{-1}\mathbf F - \dot J\dot{\mathbf q} - 2\zeta\omega\dot{\mathbf e} - \omega^2\mathbf e`,
-      p: 'Each hitch (fifth wheel or pintle) is a pin joint in the road plane. All hitch forces λ are solved together each step, so a jerk at the tail travels up the chain. The rear trailers of doubles and triples swing more than the lead: rearward amplification, about 1.5–2× per added trailer in a quick lane change. Static load goes through kingpins only; a pintle hook carries none.', live: 'couple' },
+    { h: 'Couplings and dollies', tex: String.raw`\mathbf r_j + R(\psi_j)\mathbf c_j = \mathbf r_{j+1} + R(\psi_{j+1})\mathbf c'_{j+1},\qquad J M^{-1} J^{T}\boldsymbol\lambda = -J M^{-1}\mathbf F - \dot J\dot{\mathbf q} - 2\zeta\omega\dot{\mathbf e} - \omega^2\mathbf e,\qquad \mathbf F_{pintle} = -K\,e(\mathbf d) - C\dot{\mathbf d},\qquad \delta_k = \varepsilon(\phi - \theta_k)`,
+      p: 'Each fifth wheel is a pin joint in the road plane, and all of their forces λ are solved together each step, so a jerk at the tail travels up the chain. A pintle hook has free play (about 10 mm fore and aft, 4 mm sideways) before it bears through a stiff spring (3 MN/m). Trailer and dolly axles steer slightly as the body rolls on its springs (roll steer ε = 0.15, understeer). With these, the standard lane change (ISO 14791 / SAE J2179: one 0.4 Hz steer, 55 mph, 0.15 g at the tractor) gives rearward amplification ≈1.9 for doubles, ≈1.6 for a Rocky Mountain double and ≈3.4 for triples, close to measured values (≈2, ≈1.7, ≈3–3.5). Static load goes through kingpins only; a pintle hook carries none.', live: 'couple' },
+    { h: 'Road slope and curves', tex: String.raw`a_{y,\text{felt}} = a_y - g\sin e,\qquad a_y = \frac{U^2}{R}\ \text{(steady in a curve)},\qquad \delta \approx k_{us}\frac{L}{R} + \delta_{wind}`,
+      p: 'The road tilts across by its cross slope e: a 2% crown down to the right shoulder, or a curve’s banking down to the inside. Gravity’s share along the road surface pushes every body toward the low side, and the suspensions and tires feel the cornering acceleration less that share. In a curve the rig turns steadily at yaw rate U/R; the driver steers for the curve they see about 1.2 s ahead, and the steady solver finds the turn’s equilibrium in the curve’s rotating frame.', live: 'curve' },
   ];
   $('math').innerHTML = EQ.map((e, i) => `<div class="eq"><h3>${e.h}</h3><div class="tex" data-tex="${i}"><code>${e.tex.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></div><p>${e.p}</p><p class="live" id="live-${e.live}"></p></div>`).join('');
   function renderTex() {
@@ -462,7 +491,9 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     set('mu', `trailer tire μ = ${fr.peak.toFixed(2)} peak, ${fr.slide.toFixed(2)} sliding; hydroplaning from ${vp.toFixed(0)} mph at ${v.tirePsi} psi${SURFACES[sim.surface].planing ? '' : ' (only on standing water or slush)'}`);
     set('tire', `slip angles ${aux.alpha.map((a) => (a * 180 / Math.PI).toFixed(2)).join(', ')}° (${v.axles[0].name.toLowerCase()} → ${v.axles[v.axles.length - 1].name.toLowerCase()})`);
     set('roll', `${v.units.map((u, b) => (u.kind === 'dolly' ? null : `${(u.name ?? u.label).toLowerCase()} ${m.bodyRollDeg[b].toFixed(2)}°`)).filter(Boolean).join(', ')}; fifth-wheel moment ${(Math.abs(aux.Mfw) / 1356).toFixed(1)} kft·lb, plate limit ${(aux.fwCap / 1356).toFixed(1)}${aux.jaws ? ', jaws engaged' : ''}`);
-    set('couple', v.couplings.map((c, j) => `${c.kind === 'pintle' ? 'pintle' : c.lead === 0 ? 'fifth wheel' : 'dolly fifth wheel'}: ${lb(Math.hypot(aux.couplingForce[j].x, aux.couplingForce[j].y))} lb`).join(', ') + (v.trailers.length > 1 ? `; last trailer swing ${Math.abs(m.rearSwingDeg).toFixed(1)}°, peak ${sim.peaks.rearSwingDeg.toFixed(1)}°` : ''));
+    const rd = v.road, Ums = mphToMs(inputs.speedMph);
+    set('curve', `${rd.kappa ? `${Math.round(mToFt(rd.radius)).toLocaleString()} ft curve to the ${rd.kappa > 0 ? 'left' : 'right'}: U²/R = ${(Ums * Ums / rd.radius / 9.81).toFixed(3)} g` : 'straight road'}; cross slope ${(rd.slope * 100).toFixed(1)}% → ${Math.sin(rd.bank).toFixed(3)} g toward the ${rd.slope >= 0 ? 'right' : 'left'} edge`);
+    set('couple', v.couplings.map((c, j) => `${c.kind === 'pintle' ? 'pintle' : c.lead === 0 ? 'fifth wheel' : 'dolly fifth wheel'}: ${lb(Math.hypot(aux.couplingForce[j].x, aux.couplingForce[j].y))} lb${aux.pintle[j] ? ` (eye ${(Math.abs(aux.pintle[j].lat) * 1000).toFixed(1)} mm off centre)` : ''}`).join(', ') + (v.trailers.length > 1 ? `; last trailer swing ${Math.abs(m.rearSwingDeg).toFixed(1)}°, peak ${sim.peaks.rearSwingDeg.toFixed(1)}°` : ''));
     set('ltr', `axle roll ${m.axleRollDeg.map((t) => t.toFixed(2)).join(', ')}°; wheel gap ${m.liftGapIn.map((g) => g.toFixed(1)).join(', ')} in; CG ${Math.round(Math.max(...sim.aux.tipRatio.map(Math.abs)) * 100)}% of the way to the tire edge${sim.peaks.landings ? `; wheels have set back down ${sim.peaks.landings}×` : ''}${sim.firstLift ? `; first lift: ${sim.firstLift.axle}` : ''}`);
     const srt = staticRolloverThreshold(v);
     set('srt', `${srt.g.toFixed(2)} g, ${srt.name.toLowerCase()} first`);
@@ -477,14 +508,15 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
 
   // ---------- model notes ----------
   const MODEL = [
-    ['Rig', `Tractor ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb on a ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase with a steer axle and two drive axles. A single trailer rides on the fifth wheel and a two-axle tandem. Doubles and triples pull 28 ft single-axle pups, each extra one on a converter dolly hooked to the trailer ahead by a pintle; the Rocky Mountain double leads with a 48 ft tandem trailer. Every axle has its own load, tires, track, suspension and roll centre; the scale ticket follows the load through each kingpin.`],
-    ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time; turbulence adds constant buffeting. Thin air at altitude or in heat pushes less.'],
+    ['Rig', `Singles and Rocky Mountain doubles: a ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb 6x4 sleeper on a ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase. Doubles and triples: a ${Math.round(kgToLb(DAYCAB_4X2.mass)).toLocaleString()} lb 4x2 day cab on ${mToFt(DAYCAB_4X2.wheelbase).toFixed(0)} ft with one drive axle. A single trailer rides on the fifth wheel and a two-axle tandem. Doubles and triples pull 28 ft single-axle pups (about 7,000 lb empty), each extra one on a converter dolly hooked to the trailer ahead by a pintle; the Rocky Mountain double leads with a 48 ft tandem trailer. Every axle has its own load, tires, track, suspension and roll centre; the scale ticket follows the load through each kingpin.`],
+    ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time; turbulence adds constant buffeting. Each gust reaches the tractor first and the last trailer up to a second later. Shelter (a tree line or cut with gaps, or overpasses) blocks most of the wind over stretches of road, with sharp edges where the rig drives back into it. Trailers behind the first are partly in its wake. Thin air at altitude or in heat pushes less.'],
+    ['Road', 'The road slopes across: a crowned right lane drains to the shoulder, a curve is banked toward its inside. Curves are constant-radius arcs with no transition spiral; the wind keeps its angle to the road through the curve, as on a long sweeping bend. The views draw a curve straightened.'],
     ['Tires and road', 'Nine surfaces with peak and sliding grip, speed sensitivity on wet roads, more grip per pound on lightly loaded tires, and hydroplaning that depends on tire pressure. Tires take about 0.75 m of rolling to build force.'],
     ['Lean and lift', 'Every body leans on its suspension. The fifth wheel passes roll moment through the plate, then through the jaws after 1.5° of lash; a dolly leans with its trailer; a pintle passes none, so a rear trailer can go over alone. Each axle rolls on its own tires. Tires can push but not pull, so a strong enough push lifts an axle’s upwind wheels off the road; when it eases they drop back and bounce on the tires. A body whose centre of gravity passes its downwind tires goes over.'],
     ['Steering', 'The driver steers to keep the rig centred, after a reaction delay, feeling the cab yaw sooner through the seat. Steering-wheel angle is road-wheel angle × 22. Rim pull comes from the tires’ aligning moment through the steering gear and power assist.'],
     ['Drawn larger', `In the lane view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The 3D view shows true angles unless you tick Lean ×3; wheel lift comes straight from each axle’s roll in the model. The steering-wheel dial shows the true angle.`],
     ['3D forces', 'Arrows are drawn from the model each frame at one scale (1 m = 2 kN): wind force at each body’s centre of pressure, each axle’s tire side force at the ground, drive-tire pull, and the force the fifth wheel passes between trailer and tractor. Arcs on the ground fill as each axle uses its grip.'],
-    ['Left out', 'Cargo shifting and tank slosh, trailer frame twist (the tractor frame’s is modelled), dolly roll on its own springs, braking, hills and curves, other traffic, and wind shadows from cuts and overpasses. Many parameters are typical values, not measurements of one specific truck.'],
+    ['Left out', 'Cargo shifting and tank slosh, trailer frame twist (the tractor frame’s is modelled), dolly roll on its own springs, braking, hills, curve entry spirals, other traffic, and the measured shape of real turbulence (it is a simple random process here). Many parameters are typical values, not measurements of one specific truck.'],
   ];
   $('model').innerHTML = MODEL.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join('');
 
