@@ -1,7 +1,7 @@
 // Speed-vs-wind risk map. Each cell runs a short deterministic scenario for the
 // current rig and road: steady wind with the user's turbulence (after warm-up), plus one
 // full gust at the user's rise time. Random gusts are left out so every cell sees the same test.
-import { runScenario } from './simulation.js';
+import { runScenario, SWING_WARN_DEG } from './simulation.js';
 
 export const DEFAULT_SPEEDS = [20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80];
 export const DEFAULT_WINDS = [0, 10, 20, 30, 40, 50, 60, 70, 80];
@@ -14,6 +14,7 @@ export function reason(r) {
   if (r.failure) return r.failure.type;
   if (r.worstLtr > 0.6) return 'wheel load';
   if (r.worstTireUse > 0.7) return 'grip';
+  if ((r.rearSwingDeg ?? 0) > SWING_WARN_DEG) return 'swing';
   if (r.laneDeparted) return 'lane';
   if ((r.peakHandWheelDeg ?? 0) > WORKLOAD_DEG) return 'steering';
   return '';

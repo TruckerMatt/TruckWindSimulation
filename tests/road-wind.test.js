@@ -110,3 +110,11 @@ test('pintle eye stays within a couple of centimetres of the hook; fifth wheels 
   assert.ok(pin < 0.02, pin);
   assert.ok(err < 1e-3, err);
 });
+
+test('Kaimal spectrum carries the set variance', async () => {
+  const { kaimal } = await import('../src/wind.js');
+  // ∫ S df over all f = σ² (integrate in log f)
+  let sum = 0; const L = 22.7, V = 30, n = 4000, a = Math.log(1e-6), b = Math.log(1e4);
+  for (let i = 0; i < n; i++) { const f = Math.exp(a + (i + 0.5) * (b - a) / n); sum += kaimal(f, 2, L, V) * f * (b - a) / n; }
+  assert.ok(Math.abs(sum / 4 - 1) < 0.01, `variance ratio ${sum / 4}`);
+});

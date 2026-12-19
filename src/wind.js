@@ -36,7 +36,35 @@ export function windVector(speed, dirDeg) {
 
 const STEP = 0.05;           // internal update interval, s
 const HISTORY_S = 6;         // s of turbulence kept for bodies further back
-const TURB_LENGTH = 40;      // m, turbulence length scale near the ground
+// Turbulence: the Kaimal spectrum of the atmospheric surface layer (Kaimal et al. 1972, in the
+// IEC 61400-1 form), at truck-body height:
+//     f S_k(f) / σ_k² = 4 f L_k/V / (1 + 6 f L_k/V)^{5/3},   L_u = 5.67 z, L_v = 1.89 z
+// V is the speed the truck moves through the air (the eddies are carried crosswise by the
+// mean wind while the truck drives along the road). The series is a sum of sinusoids with
+// random phases (Shinozuka), so it is Gaussian with exactly this spectrum. Eddies faster than
+// TURB_FMAX are left out: they are smaller than the truck and average out over its side.
+const TURB_Z = 4;            // m, reference height (middle of a trailer's side)
+const TURB_LU = 5.67 * TURB_Z, TURB_LV = 1.89 * TURB_Z;
+const TURB_N = 100;          // sinusoids per component
+const TURB_FMAX = 4;         // Hz
+const TURB_ONSET = 3;        // s, turbulence fades in after gustStart
+export function kaimal(f, sigma, L, V) {
+  const x = f * L / V;
+  return 4 * sigma * sigma * (L / V) / Math.pow(1 + 6 * x, 5 / 3);
+}
+function turbulenceModes(rng, sigma, L, V) {
+  const fMin = 1e-3 * V / L, fMax = Math.min(TURB_FMAX, 30 * V / L);
+  const dl = Math.log(fMax / fMin) / TURB_N;
+  const w = new Float64Array(TURB_N), a = new Float64Array(TURB_N), ph = new Float64Array(TURB_N);
+  for (let i = 0; i < TURB_N; i++) {
+    const f = fMin * Math.exp((i + 0.5) * dl);
+    w[i] = 2 * Math.PI * f;
+    a[i] = Math.sqrt(2 * kaimal(f, sigma, L, V) * f * dl);
+    ph[i] = 2 * Math.PI * rng.uniform();
+  }
+  return { w, a, ph };
+}
+const sumModes = (m, t) => { let x = 0; for (let i = 0; i < TURB_N; i++) x += m.a[i] * Math.cos(m.w[i] * t + m.ph[i]); return x; };
 export const RAMP_S = 15;    // s, wind eases in at start so the rig begins already settled in it
 
 export class WindField {
@@ -51,10 +79,14 @@ export class WindField {
     this.rise = Math.max(0.2, inputs.gustRiseS ?? 2.5);
     this.sigmaU = Math.max(0, inputs.turbulence ?? 0) * this.mean;
     this.sigmaV = 0.8 * this.sigmaU;
-    this.tau = TURB_LENGTH / Math.max(5, vehicleSpeed);
     this.gusts = [];
     this.gustStart = gustStart;
     this.tNext = this.rate > 0 ? gustStart + rng.exponential(this.rate) : Infinity;
+    // speed of the truck through the air (mean wind), which sets the frequencies it meets
+    const wv = windVector(this.mean, this.dirDeg);
+    this.airSpeed = Math.max(5, Math.hypot(wv.x - vehicleSpeed, wv.y));
+    this.modesU = this.sigmaU > 0 ? turbulenceModes(rng, this.sigmaU, TURB_LU, this.airSpeed) : null;
+    this.modesV = this.sigmaV > 0 ? turbulenceModes(rng, this.sigmaV, TURB_LV, this.airSpeed) : null;
     this.t = 0; this.u = 0; this.v = 0;
     // recent turbulence, so a body further back can see what the tractor saw a moment ago
     this.hist = [{ t: 0, u: 0, v: 0 }];
@@ -76,11 +108,10 @@ export class WindField {
 
   _advance() {
     const t = this.t + STEP;
-    const a = Math.exp(-STEP / this.tau);
-    const b = Math.sqrt(1 - a * a);
-    const on = t >= this.gustStart ? 1 : 0;
-    this.u = a * this.u + b * this.sigmaU * this.rng.normal() * on;
-    this.v = a * this.v + b * this.sigmaV * this.rng.normal() * on;
+    const x = (t - this.gustStart) / TURB_ONSET;
+    const on = x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+    this.u = on && this.modesU ? on * sumModes(this.modesU, t) : 0;
+    this.v = on && this.modesV ? on * sumModes(this.modesV, t) : 0;
     while (this.tNext <= t) {
       // Most gusts reach 60-100% of the reported peak; natural gusts vary: rise 0.6-1.6x the setting
       // (3-8 s long at the default 2.5 s rise).

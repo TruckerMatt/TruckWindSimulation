@@ -1,6 +1,6 @@
 // Page wiring: controls, animation loop, gauges, counter-steer, axles, scale ticket,
 // charts, risk map and the live math section.
-import { Simulation, LANE_HALF } from './simulation.js';
+import { Simulation, LANE_HALF, SWING_WARN_DEG } from './simulation.js';
 import { createRiskMapJob, WORKLOAD_DEG } from './riskmap.js';
 import { defaultInputs, buildVehicle, TRAILER_TYPES, TRACTOR, DAYCAB_4X2, COMBOS, staticRolloverThreshold } from './vehicle-config.js';
 import { SURFACES, surfaceKey, airDensity, tireFriction, hydroplaneSpeedMph } from './environment.js';
@@ -50,7 +50,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
       { id: 'gustsPerMin', label: 'Gusts per minute', min: 0, max: 12, step: 0.5, fmt: (v) => `${v}` },
       { id: 'gustRiseS', label: 'Gust rise time', min: 0.3, max: 6, step: 0.1, fmt: (v) => `${Number(v).toFixed(1)} s`,
         hint: 'Calm to peak. Sharp gusts can lift a wheel and let it drop back; slow ones finish the job.' },
-      { id: 'turbulence', label: 'Turbulence', min: 0, max: 0.4, step: 0.01, fmt: (v) => `${Math.round(v * 100)}%`, hint: 'Constant buffeting, as a share of the wind speed.' },
+      { id: 'turbulence', label: 'Turbulence', min: 0, max: 0.4, step: 0.01, fmt: (v) => `${Math.round(v * 100)}%`, hint: 'Constant buffeting (standard deviation as a share of the wind speed), shaped like measured wind near the ground. About 20% in open country at truck height, 30–40% among trees and buildings.' },
     ] },
     { group: 'Road, air and driver', items: [
       { id: 'road', label: 'Road surface', options: Object.entries(SURFACES).map(([k, s]) => [k, `${s.label} (grip ${s.mu})`]) },
@@ -355,6 +355,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     else if (sim.peaks.landings > 0 && sim.elapsed - (sim.lastLanding ?? -9) < 3) { txt = 'Wheels set back down'; cls = 'warn'; }
     else if (grip > 0.95) { txt = 'Tires sliding'; cls = 'bad'; }
     else if (m.hydroplaning) { txt = 'Hydroplaning'; cls = 'bad'; }
+    else if (Math.abs(m.rearSwingDeg) > SWING_WARN_DEG) { txt = `Rear trailer swinging ${Math.abs(m.rearSwingDeg).toFixed(0)}°`; cls = 'warn'; }
     else if (over > 0) { txt = 'Pushed over the line'; cls = 'warn'; }
     else if (tipV > 0.6 || grip > 0.7) { txt = 'Fighting the wind'; cls = 'warn'; }
     else if (Math.abs(m.handWheelDeg) > WORKLOAD_DEG) { txt = 'Working the wheel hard'; cls = 'warn'; }
@@ -442,7 +443,7 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
     { h: 'Air density', tex: String.raw`\rho = \frac{p_0\,(1 - 2.256\times10^{-5}\,h)^{5.256}}{R\,T}`,
       p: 'International Standard Atmosphere pressure at your elevation, ideal gas at your temperature. Every aerodynamic force scales with ρ.', live: 'rho' },
     { h: 'Wind at trailer height', tex: String.raw`V(z) = V_{10}\left(\frac{z}{10\,\mathrm{m}}\right)^{\alpha}`,
-      p: 'Power-law boundary layer: α = 0.14 in open country, 0.22 among trees and buildings; a bridge adds 15 m of height. Gusts are flatter with height than the mean wind (α_gust = 0.75 α), so a gust hits the trailer nearly as hard as the 33 ft reading. The truck drives through gusts and eddies that are nearly fixed to the ground, so a body x behind the tractor meets them x/U later: V_b(t) = V(t − x_b/U), and past shelter, V × S(station) with S ≈ 0.3–0.35 in the lee of a tree line, cut or overpass.', live: 'hf' },
+      p: 'Power-law boundary layer: α = 0.14 in open country, 0.22 among trees and buildings; a bridge adds 15 m of height. Gusts are flatter with height than the mean wind (α_gust = 0.75 α), so a gust hits the trailer nearly as hard as the 33 ft reading. The truck drives through gusts and eddies that are nearly fixed to the ground, so a body x behind the tractor meets them x/U later: V_b(t) = V(t − x_b/U), and past shelter, V × S(station) with S ≈ 0.3–0.35 in the lee of a tree line, cut or overpass. Turbulence follows the Kaimal spectrum, f S(f)/σ² = 4n/(1 + 6n)^{5/3} with n = f L/V, L_u ≈ 23 m and L_v ≈ 8 m at truck height and V the truck’s speed through the air, built as a sum of 100 random-phase sinusoids up to 4 Hz.', live: 'hf' },
     { h: 'Apparent wind and yaw angle', tex: String.raw`\vec V_a = \vec V_w - \vec V_{truck},\qquad \beta = \operatorname{atan2}(v_a,\,-u_a)`,
       p: 'The trailer feels the wind plus its own motion: driving faster raises the airspeed and swings the angle forward.', live: 'app' },
     { h: 'Side force and lift', tex: String.raw`F_y = \tfrac12\rho V_a^2 A_s\, C_S(\beta),\qquad L = \tfrac12\rho V_a^2 A_p\, C_L(\beta),\qquad M_x = F_y\,h_{cp}\,k_M(\beta)`,
@@ -509,14 +510,14 @@ import { msToMph, mphToMs, kgToLb, mToFt } from './units.js';
   // ---------- model notes ----------
   const MODEL = [
     ['Rig', `Singles and Rocky Mountain doubles: a ${Math.round(kgToLb(TRACTOR.mass)).toLocaleString()} lb 6x4 sleeper on a ${mToFt(TRACTOR.wheelbase).toFixed(0)} ft wheelbase. Doubles and triples: a ${Math.round(kgToLb(DAYCAB_4X2.mass)).toLocaleString()} lb 4x2 day cab on ${mToFt(DAYCAB_4X2.wheelbase).toFixed(0)} ft with one drive axle. A single trailer rides on the fifth wheel and a two-axle tandem. Doubles and triples pull 28 ft single-axle pups (about 7,000 lb empty), each extra one on a converter dolly hooked to the trailer ahead by a pintle; the Rocky Mountain double leads with a 48 ft tandem trailer. Every axle has its own load, tires, track, suspension and roll centre; the scale ticket follows the load through each kingpin.`],
-    ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time; turbulence adds constant buffeting. Each gust reaches the tractor first and the last trailer up to a second later. Shelter (a tree line or cut with gaps, or overpasses) blocks most of the wind over stretches of road, with sharp edges where the rig drives back into it. Trailers behind the first are partly in its wake. Thin air at altitude or in heat pushes less.'],
+    ['Wind', 'Reported wind at 33 ft is scaled to each body’s height. The truck feels the wind plus its own motion. Gusts are 1-cosine pulses with your rise time. Turbulence adds constant buffeting with the Kaimal spectrum measured near the ground, scaled to how fast the truck moves through the air. Each gust reaches the tractor first and the last trailer up to a second later. Shelter (a tree line or cut with gaps, or overpasses) blocks most of the wind over stretches of road, with sharp edges where the rig drives back into it. Trailers behind the first are partly in its wake. Thin air at altitude or in heat pushes less.'],
     ['Road', 'The road slopes across: a crowned right lane drains to the shoulder, a curve is banked toward its inside. Curves are constant-radius arcs with no transition spiral; the wind keeps its angle to the road through the curve, as on a long sweeping bend. The views draw a curve straightened.'],
     ['Tires and road', 'Nine surfaces with peak and sliding grip, speed sensitivity on wet roads, more grip per pound on lightly loaded tires, and hydroplaning that depends on tire pressure. Tires take about 0.75 m of rolling to build force.'],
     ['Lean and lift', 'Every body leans on its suspension. The fifth wheel passes roll moment through the plate, then through the jaws after 1.5° of lash; a dolly leans with its trailer; a pintle passes none, so a rear trailer can go over alone. Each axle rolls on its own tires. Tires can push but not pull, so a strong enough push lifts an axle’s upwind wheels off the road; when it eases they drop back and bounce on the tires. A body whose centre of gravity passes its downwind tires goes over.'],
     ['Steering', 'The driver steers to keep the rig centred, after a reaction delay, feeling the cab yaw sooner through the seat. Steering-wheel angle is road-wheel angle × 22. Rim pull comes from the tires’ aligning moment through the steering gear and power assist.'],
     ['Drawn larger', `In the lane view the front-wheel steer is drawn ${STEER_DRAW_X}× actual and in the rear view the lean ${LEAN_DRAW_X}× actual. The 3D view shows true angles unless you tick Lean ×3; wheel lift comes straight from each axle’s roll in the model. The steering-wheel dial shows the true angle.`],
     ['3D forces', 'Arrows are drawn from the model each frame at one scale (1 m = 2 kN): wind force at each body’s centre of pressure, each axle’s tire side force at the ground, drive-tire pull, and the force the fifth wheel passes between trailer and tractor. Arcs on the ground fill as each axle uses its grip.'],
-    ['Left out', 'Cargo shifting and tank slosh, trailer frame twist (the tractor frame’s is modelled), dolly roll on its own springs, braking, hills, curve entry spirals, other traffic, and the measured shape of real turbulence (it is a simple random process here). Many parameters are typical values, not measurements of one specific truck.'],
+    ['Left out', 'Cargo shifting and tank slosh, trailer frame twist (the tractor frame’s is modelled), dolly roll on its own springs, braking, hills, curve entry spirals, other traffic, sideways variation of turbulence along the rig (each body meets the same eddies in turn), and the aerodynamic admittance of eddies near the truck’s own size. Many parameters are typical values, not measurements of one specific truck.'],
   ];
   $('model').innerHTML = MODEL.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join('');
 

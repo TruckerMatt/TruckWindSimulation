@@ -117,7 +117,7 @@ export const UNDERCARRIAGE_AREA = 2.0;
 export function defaultInputs() {
   return {
     speedMph: 60, windMph: 35, gustMph: 50, windDirDeg: 90,
-    gustsPerMin: 3, gustRiseS: 2.5, turbulence: 0.15,
+    gustsPerMin: 3, gustRiseS: 2.5, turbulence: 0.2,
     combo: 'single', rearLoadPct: 100, tractorType: 'auto', skirts: 'none',
     crossSlopePct: 2, curve: 'straight', curveRadiusFt: 2000, shelter: 'none',
     trailerType: 'dryvan', cargoLb: 0, cargoCgFt: 4, cargoPosFt: null,

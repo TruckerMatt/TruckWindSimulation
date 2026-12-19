@@ -322,7 +322,7 @@ export function drawMap(canvas, job, inputs, pal) {
     ctx.fillStyle = col[c.level]; ctx.fillRect(x + 1, y + 1, cw - 2, ch - 2);
     if (c.level === 'caution' && cw > 22 && c.reason) {
       ctx.fillStyle = '#3a2c00'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText({ 'wheel load': 'T', grip: 'G', lane: 'L', steering: 'W' }[c.reason] ?? '', x + cw / 2, y + ch / 2);
+      ctx.fillText({ 'wheel load': 'T', grip: 'G', swing: 'S', lane: 'L', steering: 'W' }[c.reason] ?? '', x + cw / 2, y + ch / 2);
     }
     if (c.level === 'danger' && cw > 22) {
       ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -346,7 +346,7 @@ export function drawMap(canvas, job, inputs, pal) {
   const fy = (inputs.windMph - W[0]) / (W[W.length - 1] - W[0]);
   const mx = padL + cw / 2 + fx * (S.length - 1) * cw;
   const my = padT + ch / 2 + (1 - fy) * (W.length - 1) * ch;
-  if (fx >= -0.05 && fx <= 1.05 && fy >= -0.05 && fy <= 1.05) {
+  if (fx >= -0.05 && fx <= 1.05 && fy >= -0.05 && fy <= 1.05 && Math.min(cw, ch) > 8) {
     ctx.strokeStyle = pal.ink; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(mx, my, Math.min(cw, ch) * 0.42, 0, 7); ctx.stroke();
     ctx.strokeStyle = pal.panel; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(mx, my, Math.min(cw, ch) * 0.42 - 2.5, 0, 7); ctx.stroke();
   }
@@ -360,6 +360,7 @@ export function drawWheel(canvas, handDeg, steadyDeg, pal) {
   const { ctx, w, h } = fit(canvas);
   ctx.clearRect(0, 0, w, h);
   const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 10;
+  if (R < 24) return;   // canvas not laid out yet
   // + = left = counter-clockwise on screen
   const ang = (d) => -d * Math.PI / 180;
   if (steadyDeg != null && Number.isFinite(steadyDeg)) {

@@ -14,7 +14,10 @@ export const SHOULDER = 3.0;          // right side: beyond this past the lane e
 export const NEXT_LANE = 3.66;        // left side: a full adjacent lane, then the median
 const ROLLOVER_HARD_DEG = 40;         // safety stop: the roll model is not meant for bigger angles
 const JACKKNIFE_DEG = 25;
-const TRAILER_SWING_DEG = 30;         // rear trailer swung this far off the trailer ahead
+// A rear trailer swung this far off the trailer ahead: a 28 ft pup's tail is ~7 ft out of
+// line, across the lane line. From SWING_WARN_DEG (~2 ft) it is visibly whipping.
+const TRAILER_SWING_DEG = 15;
+export const SWING_WARN_DEG = 5;
 const FOLDING_DEG = 15;               // leaving the road while this folded is a jackknife / swing
 const PREVIEW_S = 1.2;                // drivers steer for the curve they see this far ahead
 const ENGINE_POWER = 330e3;           // W
